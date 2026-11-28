@@ -19,6 +19,7 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
   const relayLog = [];
   const selection = emitter();
   const activeEditor = emitter();
+  const colorTheme = emitter();
   const config = { serverUrl };
   const state = { conductors, relay };
 
@@ -67,6 +68,7 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
 
   const vscode = {
     ViewColumn: { Beside: -2 },
+    ColorThemeKind: { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 },
     Uri: { parse: (s) => s, joinPath: (...a) => a.join('/') },
     window: {
       createWebviewPanel: (type, title, show, options) => { const p = makePanel(); p.created = { type, title, show, options }; panels.push(p); return p; },
@@ -82,6 +84,8 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
       showInformationMessage: (m) => messages.push(['info', m]),
       onDidChangeTextEditorSelection: selection.on,
       onDidChangeActiveTextEditor: activeEditor.on,
+      activeColorTheme: { kind: 2 },
+      onDidChangeActiveColorTheme: colorTheme.on,
       activeTextEditor: undefined,
       visibleTextEditors: [],
     },
@@ -93,6 +97,8 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
   return {
     vscode, panels, commands, serializers, messages, quickPicks, pickScript, statusBars, relayLog, config, state, makePanel,
     fireSelection: (editor) => selection.fire({ textEditor: editor }),
+    /** Sets the active color theme kind and fires onDidChangeActiveColorTheme. */
+    fireColorTheme: (kind) => { vscode.window.activeColorTheme = { kind }; colorTheme.fire({ kind }); },
     fireActiveEditor: (editor) => activeEditor.fire(editor),
     /** relay requests of one op, in order */
     requests: (op) => relayLog.filter((m) => m.op === op),

@@ -13,13 +13,15 @@ VS Code extension host            webview panels (one editor tab per session)   
 |---|---|
 | `conductor.plugin.json` | cc plugin manifest: backend `node plugin/server.mjs`, health `/health`, no frontend |
 | `plugin/server.mjs` | HTTP wiring: routes to embed / relay / health, reads `$PORT` and `$CONDUCTOR_URL` |
-| `plugin/embed.mjs` | `ccRootFromPrefix`, `injectBase`, `embedCsp`, `serveDocument` |
+| `plugin/embed.mjs` | `ccRootFromPrefix`, `injectHead`, `embedCsp`, `serveDocument` |
+| `plugin/embedTheme.mjs` | the theme shim (`installThemeShim`, shipped as source by `themeScript`), `THEME_STORAGE_KEY`, `THEME_MESSAGE_TYPE` |
 | `plugin/relayCore.mjs` | relay logic, imported by the browser page and by node tests |
 | `plugin/relay.mjs`, `relay.html` | browser glue and the relay page |
 | `extension/src/extension.js` | wiring only: `activate(context, vscode)` builds the chip source and the registry, registers the serializer and `codeConductor.open` |
 | `extension/src/tabs.js` | registry of tabs (`all`, `bySid`), the picker flow (`open`), the serializer, chip fan-out (`onChip`, `pushTo`), the status bar |
 | `extension/src/tab.js` | one tab's session lifecycle: start/bind, relay readiness (`RELAY_READY_TIMEOUT_MS`), states, `unbind`, chip results |
 | `extension/src/view.js`, `media/webview.js` | one panel's channel (`createTabView`: ready flag, pending requests, render, visibility), `createPanel`, webview HTML and CSP, message routing; `webview.js` persists the session as webview state |
+| `extension/src/theme.js` | `themeOf` / `currentTheme`: VS Code's `ColorThemeKind` → `'dark'` \| `'light'` (high contrast maps to its own side) |
 | `extension/src/chipSync.js`, `chipShape.js` | the chip source: editor events → debounced chips (each carries a `seq`), `refresh()`, `latestShown(column)` (catch-up source); editor state → `{kind, title, data}` |
 | `extension/src/chipWriter.js` | one session's write queue: one write in flight, newest pending wins, file-chip dedupe, the last received `seq` (`has`) |
 | `extension/src/picker.js`, `endpoints.js`, `migrations.js` | picker items and prompt; relay/document URLs from `serverUrl`; legacy-state migration |
@@ -35,10 +37,13 @@ VS Code extension host            webview panels (one editor tab per session)   
 
 cc's document uses root-relative assets, so a document served at `/plugins/code-vscode/` needs `<base href="<ccRoot>/">`. cc's proxy removes cc's own framing headers for plugin responses and honors the plugin's `frame-ancestors`, so the plugin widens it to the VS Code webview sources.
 
+The same injection point carries the theme shim, ahead of cc's own pre-paint script so the emulated `prefers-color-scheme` and hidden stored choice are in place before cc reads them. cc's CSP is only `frame-ancestors`, so inline scripts run; a stricter cc `script-src` would stop the shim.
+
 ## Security notes
 
 - Any `vscode-webview:` / `vscode-file:` context may frame the document and relay pages, so any extension's webview can drive cc through them. cc's API is open to anything reaching its port, so this adds no reach.
 - The embedded cc runs under cc's own `--ui` mode; `?focus` grants no control.
+- The shim accepts theme messages only from `window.parent` with a `vscode-webview://` origin; it never writes storage.
 - The relay accepts parent messages only from a `vscode-webview:` origin; the outer webview accepts relay messages only from the relay frame at cc's origin and ignores the cc frame.
 
 ## Tests (`npm test`)
@@ -46,6 +51,8 @@ cc's document uses root-relative assets, so a document served at `/plugins/code-
 - Plain `node:test`, no dependencies; extension modules are CommonJS and imported through `createRequire`.
 - Injected fakes: a fake upstream `http.Server` for the plugin, a fake `fetch` and message events for `relayCore`, fake editor event emitters with `mock.timers` for `chipSync`, `tests/fakes/vscode.mjs` (`createFakeVscode`: panels with settable `visible`/`active`, scripted quick picks, a scripted relay behind `postMessage`, editor emitters, `window.visibleTextEditors`, per-panel `viewColumn`) for `tabs`, `view` and the wiring test; fake view and writer for `tab`; `media/webview.js` run in `node:vm`; `tests/extension-wiring.test.mjs` drives the real `activate()` (command → picker → panel → relay → chip); `tests/manifest.test.mjs` guards that the manifest's activation event, menu commands and contributed commands match the code.
 - `tests/real-cc.smoke.test.mjs` is skipped unless `RUN_REAL_CC=1` and `CC_URL` are set.
+- `tests/embed-theme.test.mjs` runs the shim against a fake window; `tests/theme.test.mjs` pins the theme-kind mapping; `tests/fakes/vscode.mjs` has `ColorThemeKind`, `activeColorTheme` and `fireColorTheme`.
+- `tests/real-cc-theme.smoke.test.mjs` (same gate, plus `CHROME_BIN`; it fails, not skips, when that is unset) drives a headless Chromium through `tests/support/cdp.mjs` against a scratch cc: it probes cc's storage key, then checks first paint, no flip, no storage write, the live switch and the origin check. It posts a synthetic `MessageEvent` because a real `vscode-webview:` parent exists only inside VS Code.
 - VS Code itself is not automated; the end-to-end check is manual in desktop VS Code.
 
 ## Tab lifecycle
