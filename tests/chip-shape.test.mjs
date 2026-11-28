@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-const { shapeChip, shapeEditor, CHIP_TITLE_MAX, CHIP_DATA_MAX } = createRequire(import.meta.url)('../extension/src/chipShape.js');
+const { shapeChip, shapeEditor, snapshotOf, CHIP_TITLE_MAX, CHIP_DATA_MAX } = createRequire(import.meta.url)('../extension/src/chipShape.js');
 
 const pos = (line, character) => ({ line, character });
 const snap = (start, end, over = {}) => ({ fileName: '/work/src/app.ts', path: '/work/src/app.ts', languageId: 'typescript', scheme: 'file', isClosed: false, selection: { start, end }, text: 'x', ...over });
@@ -147,4 +147,31 @@ test('snapshotOf reads only the selection text, never the whole document', () =>
   shapeEditor(editor);
   assert.equal(args.length, 1);
   assert.deepEqual(args[0], editor.selection);
+});
+
+const remoteEditor = (selection) => ({
+  document: {
+    isClosed: false, fileName: '/workspaces/p/a.ts', languageId: 'typescript',
+    uri: { scheme: 'vscode-remote', path: '/workspaces/p/a.ts', fsPath: '\\workspaces\\p\\a.ts', toString: () => 'vscode-remote://dev-container+x/workspaces/p/a.ts' },
+    getText: () => 'hi',
+  },
+  selection,
+});
+
+test('snapshotOf gives a vscode-remote document its remote path, never the URI or a UI-platform fsPath', () => {
+  assert.equal(snapshotOf(remoteEditor({ start: pos(0, 0), end: pos(0, 2) })).path, '/workspaces/p/a.ts');
+});
+
+test('an empty selection in an open vscode-remote document gives a file chip keyed by its path; a closed one gives none', () => {
+  const empty = { start: pos(1, 1), end: pos(1, 1) };
+  const chip = shapeEditor(remoteEditor(empty));
+  assert.equal(chip.kind, 'file');
+  assert.equal(chip.key, '/workspaces/p/a.ts');
+  assert.equal(shapeChip({ ...snapshotOf(remoteEditor(empty)), isClosed: true }), null);
+});
+
+test('a selection in a vscode-remote document gives a selection chip whose data starts with the remote path', () => {
+  const chip = shapeEditor(remoteEditor({ start: pos(0, 0), end: pos(0, 2) }));
+  assert.equal(chip.kind, 'selection');
+  assert.match(chip.data, /^path: \/workspaces\/p\/a\.ts\n/);
 });

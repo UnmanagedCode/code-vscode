@@ -21,9 +21,16 @@
 | Item | Behavior |
 |---|---|
 | `codeConductor.open` (cc: Open) | The picker above. Also the editor-title button and the status bar click. One picker at a time. |
-| `codeConductor.serverUrl` | cc as seen from the machine the extension runs on. Default `http://127.0.0.1:8787`. |
+| `codeConductor.serverUrl` | cc as seen from the side the extension runs on: the local machine by default, the remote with the `remote.extensionKind` opt-out (see Where the extension runs), where a loopback URL is forwarded via `asExternalUri`. Default `http://127.0.0.1:8787`. |
 
 - If the relay does not report ready within 15 s an error names the URL and the likely causes (cc unreachable, plugin not enabled → 404, mixed content, login gate); the tab shows a Connect page and keeps its session in its state for a reload.
+
+## Where the extension runs
+
+- The manifest's `extensionKind` is `["ui", "workspace"]`: installed locally, it runs on the local side, also in a Remote window; installed only on the remote, it runs there.
+- On the local side `serverUrl` is used as written. On the workspace side a loopback URL is forwarded with `asExternalUri`.
+- Opt-out to the workspace side: user setting `remote.extensionKind` → `{"code-conductor.code-vscode": ["workspace"]}`, with the extension also installed on the remote.
+- Remote-SSH or Codespaces with cc on the remote: opt out, or forward port 8787 (Ports view or `ssh -L`). Steps: README "Remote windows".
 
 ## Status bar
 
@@ -47,8 +54,8 @@ One chip per session, always replaced. The tracked editor is the last text edito
 
 | Editor state | Chip |
 |---|---|
-| Non-empty selection, any document scheme | Selection chip. Title `<basename>:<line>` for one line, `<basename>:<start>-<end> (<n> lines)` otherwise; lines are 1-based; a selection ending at column 0 of a later line excludes that line; a long name is truncated with `…`. Data: `path:` (file path, or the URI for non-file documents), `lines:`, `language:`, a blank line, then the selected text. Text past the chip data limit is cut with `… (truncated, <n> chars omitted)`; `path` (over 4096 characters) and `language` (over 256) are shortened with `…`, so the data never exceeds the limit. |
-| Empty selection, `file` scheme, open document | File chip. Title `<basename>`. Data: `path:`, `language:`, a blank line and one line saying the file is open and its contents are not included. The path only: the conductor reads the saved file itself. |
+| Non-empty selection, any document scheme | Selection chip. Title `<basename>:<line>` for one line, `<basename>:<start>-<end> (<n> lines)` otherwise; lines are 1-based; a selection ending at column 0 of a later line excludes that line; a long name is truncated with `…`. Data: `path:` (the file path for `file` documents, the URI's path for `vscode-remote` documents, the URI otherwise), `lines:`, `language:`, a blank line, then the selected text. Text past the chip data limit is cut with `… (truncated, <n> chars omitted)`; `path` (over 4096 characters) and `language` (over 256) are shortened with `…`, so the data never exceeds the limit. |
+| Empty selection, `file` or `vscode-remote` scheme, open document | File chip. Title `<basename>`. Data: `path:`, `language:`, a blank line and one line saying the file is open and its contents are not included. The path only: the conductor reads the saved file itself. |
 | Empty selection, any other scheme (untitled, output, notebook cells, the original side of a diff) or a closed document | Nothing written; the chip stays. |
 | No active text editor (the cc tab, a terminal, another webview) | Nothing written; the chip stays. |
 

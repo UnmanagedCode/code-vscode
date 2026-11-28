@@ -15,6 +15,7 @@ function setup({ theme: initialTheme = 'dark', serverUrl = 'http://127.0.0.1:878
     },
     env: { asExternalUri: async () => ({ toString: () => external }) },
     Uri: { parse: (s) => s },
+    ExtensionKind: { UI: 1, Workspace: 2 },
   };
   const current = { theme: initialTheme };
   let disposed = false;
@@ -31,7 +32,7 @@ function setup({ theme: initialTheme = 'dark', serverUrl = 'http://127.0.0.1:878
   const writer = { enable: () => log.writer.push('enable'), disable: () => log.writer.push('disable'), dispose: () => log.writer.push('dispose') };
   const tab = createTab({
     vscode, view, writer,
-    endpoints: () => endpoints({ vscode, getServerUrl: () => serverUrl, getTheme: () => current.theme }),
+    endpoints: () => endpoints({ vscode, getServerUrl: () => serverUrl, getTheme: () => current.theme, extensionKind: vscode.ExtensionKind.Workspace }),
     onState: () => { log.states += 1; },
     onUnbound: (t, sid) => log.unbound.push(sid),
     pushTo: () => { log.pushes += 1; },

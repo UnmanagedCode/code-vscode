@@ -13,9 +13,9 @@ const live = [{ sessionId: 's1', displayLabel: 'Refactor auth', status: 'idle' }
 beforeEach(() => mock.timers.enable({ apis: ['setTimeout'] }));
 afterEach(() => mock.timers.reset());
 
-function boot() {
+function boot({ extensionKind } = {}) {
   const fake = createFakeVscode({ conductors: live });
-  const context = { extensionUri: 'ext', subscriptions: [], workspaceState: { get: () => undefined, update: async () => {} } };
+  const context = { extension: { extensionKind: extensionKind ?? fake.vscode.ExtensionKind.UI }, extensionUri: 'ext', subscriptions: [], workspaceState: { get: () => undefined, update: async () => {} } };
   activate(context, fake.vscode);
   const open = () => fake.commands.get('codeConductor.open')();
   const pickSid = (sid) => (items) => items.find((i) => i.sessionId === sid);
@@ -44,6 +44,19 @@ test('cc: Open → picker → panel: lists through a new tab\'s relay, binds it 
   await t.open();
   assert.equal(t.fake.panels.length, 1);
   assert.equal(t.fake.panels[0].revealed, 1);
+});
+
+test('activate passes the running side to endpoints: only a Workspace-side extension forwards the setting through asExternalUri', async () => {
+  for (const side of ['UI', 'Workspace']) {
+    const fake = createFakeVscode({ conductors: live, serverUrl: 'http://127.0.0.1:8787' });
+    fake.vscode.env.asExternalUri = async (u) => { fake.externalCalls.push(u); return { toString: () => 'http://127.0.0.1:5555' }; };
+    activate({ extension: { extensionKind: fake.vscode.ExtensionKind[side] }, extensionUri: 'ext', subscriptions: [], workspaceState: { get: () => undefined, update: async () => {} } }, fake.vscode);
+    fake.pickScript.push((items) => items.find((i) => i.sessionId === 's1'));
+    await fake.commands.get('codeConductor.open')();
+    const show = fake.panels[0].webview.posted.find((m) => m.type === 'showDocument');
+    assert.equal(fake.externalCalls.length > 0, side === 'Workspace', side);
+    assert.ok(show.url.startsWith(side === 'UI' ? 'http://127.0.0.1:8787/' : 'http://127.0.0.1:5555/'), `${side}: ${show.url}`);
+  }
 });
 
 test('selection change → setChip reaches only the visible tab\'s relay', async () => {

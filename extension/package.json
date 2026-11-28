@@ -13,6 +13,10 @@
     "Other"
   ],
   "main": "./src/extension.js",
+  "extensionKind": [
+    "ui",
+    "workspace"
+  ],
   "activationEvents": [
     "onStartupFinished",
     "onWebviewPanel:codeConductor.session"
@@ -34,7 +38,7 @@
         "codeConductor.serverUrl": {
           "type": "string",
           "default": "http://127.0.0.1:8787",
-          "markdownDescription": "The cc URL as seen from the machine the extension runs on (the remote host in a VS Code Remote window). The code-vscode plugin must be enabled in that cc."
+          "markdownDescription": "The cc URL as seen from the machine the extension runs on: the local machine by default, also in Remote windows; the remote when `remote.extensionKind` puts the extension there. The code-vscode plugin must be enabled in that cc."
         }
       }
     },

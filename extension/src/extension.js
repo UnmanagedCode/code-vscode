@@ -22,6 +22,7 @@ function activate(context, vscode = require('vscode')) {
     extensionUri: context.extensionUri,
     randomBytes,
     getServerUrl: () => vscode.workspace.getConfiguration('codeConductor').get('serverUrl'),
+    extensionKind: context.extension.extensionKind,
     source,
     takeLegacySessionId: () => takeLegacySessionId(context.workspaceState),
   });
