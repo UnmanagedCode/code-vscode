@@ -10,14 +10,15 @@ function fakeWindow(search) {
     setItem(k, v) { this.writes.push(['set', k, v]); this.data[k] = v; }
     removeItem(k) { this.writes.push(['remove', k]); delete this.data[k]; }
   }
-  // Like a real Storage, an assignment or defineProperty on the instance is the named-property setter: it stores an item
-  // (so `localStorage.getItem = fn` creates a "getItem" entry) instead of shadowing the method.
+  // Like a real Storage (measured in Chromium), `localStorage.getItem = fn` both shadows the method and stores a "getItem"
+  // item, so the `set` trap records it as a write. `Object.defineProperty(localStorage, 'getItem', ...)` shadows without
+  // writing; the trap rejects it anyway (the call throws), because an instance patch is forbidden regardless of writes.
   const storage = (data) => {
     const raw = new Storage(data);
     const record = (p, v) => { raw.writes.push(['set', p, v]); raw.data[p] = v; return true; };
     return new Proxy(raw, {
       set: (_t, p, v) => (typeof p === 'string' ? record(p, v) : false),
-      defineProperty: (_t, p, d) => (typeof p === 'string' ? record(p, d.value) : false),
+      defineProperty: () => false,
     });
   };
   const win = new EventTarget();

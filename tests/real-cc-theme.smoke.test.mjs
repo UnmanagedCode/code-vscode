@@ -54,7 +54,7 @@ for (const theme of ['dark', 'light']) {
       const page = await chrome();
       const key = json(THEME_STORAGE_KEY);
       await page.navigate(`${cc}/`);
-      await page.evaluate(`localStorage.setItem(${key}, ${json(seeded)}); localStorage.setItem('smoke-other', 'kept')`);
+      await page.evaluate(`localStorage.clear(); localStorage.setItem(${key}, ${json(seeded)}); localStorage.setItem('smoke-other', 'kept')`);
       const before = await page.evaluate(SNAPSHOT);
       await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: opposite(theme) }] });
       const { identifier } = await page.send('Page.addScriptToEvaluateOnNewDocument', {
