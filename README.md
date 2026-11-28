@@ -23,6 +23,44 @@ Details: [docs/features.md](docs/features.md).
 - A cc forwarded to loopback: `ssh -L 8787:127.0.0.1:8787 <host>` with the default URL, or in a VS Code Remote window the host's loopback URL (`asExternalUri` forwards it).
 - Any HTTPS cc URL that needs no login.
 
+## Dev Container window, cc on the Docker host
+
+The manifest declares no `extensionKind`, so in a Dev Container window the extension runs inside the container. There `codeConductor.serverUrl` is resolved in the container, whose loopback is not the host's, and `asExternalUri` forwards a port nothing listens on. Pick one fix, best first.
+
+None of A–C has been exercised in a real Dev Container window.
+
+**A. Run the extension on the UI side** (VS Code desktop on the same machine as cc). Install the `.vsix` in the local VS Code, not in the container, and add to the user settings:
+
+```json
+"remote.extensionKind": { "code-conductor.code-vscode": ["ui"] }
+```
+
+The id is `publisher.name` from `extension/package.json`. Reload the window.
+
+- `codeConductor.serverUrl` is then resolved on the local machine, so the default reaches cc's host loopback; `asExternalUri` is a no-op there.
+- The extension only talks to the VS Code API, never to `fs` or `child_process`, so it needs no access to the container's files.
+- Chip `path:` is the document URI (`vscode-remote://…`), not a container or host path: workspace documents are not `file:` documents on the UI side.
+- An empty selection writes no file chip (it needs the `file` scheme); selections still chip, with their text.
+- Don't set `extensionKind` in the manifest: `ui` would break Remote-SSH, where cc is on the remote.
+
+**B. Host networking.** In `devcontainer.json`: `"runArgs": ["--network=host"]`. Needs Docker Engine on Linux, or Docker Desktop 4.34+ with Settings → Resources → Network → "Enable host networking". The container shares the host's network stack, so every host port is reachable from it; Docker ignores `-p`/`--publish` in this mode. The default `serverUrl` then works unchanged.
+
+**C. A forwarder inside the container.** Needs `socat` in the image. In `devcontainer.json`:
+
+```json
+"postStartCommand": "nohup sh -c 'socat TCP-LISTEN:8787,bind=127.0.0.1,fork,reuseaddr TCP:host.docker.internal:8787 &' >/tmp/socat-cc.log 2>&1"
+```
+
+`postStartCommand` runs under `/bin/sh` in string form and must exit, or the container won't start. The listener is spawned from inside `nohup sh -c '…&'`, the form a VS Code Remote maintainer suggested when a plainly backgrounded last command did not survive; the dev-containers docs themselves give no pattern for background processes. The log is `/tmp/socat-cc.log`.
+
+- **Docker Desktop:** `host.docker.internal` resolves inside containers. Docker's docs don't say whether it reaches a service bound only to the host's loopback, such as cc's default bind. If it doesn't, use the Linux Engine host-side forwarder below.
+- **Docker Engine on Linux:** also add `"runArgs": ["--add-host=host.docker.internal:host-gateway"]`. `host-gateway` resolves to the default bridge's address (`host-gateway-ip` in `dockerd`), and a loopback-bound cc does not listen there. Run a host-side forwarder from that address to cc, e.g. `socat TCP-LISTEN:8787,bind=<bridge address>,fork,reuseaddr TCP:127.0.0.1:8787`. It exposes cc's API to every container on that bridge.
+
+**Don't:**
+
+- Set `serverUrl` to `http://host.docker.internal:8787`: plain `http://` on a non-loopback address is unsupported (see Known limitations).
+- Start cc with `HOST=0.0.0.0` (cc's bind address): cc's API is open to anything that reaches its port.
+
 ## Known limitations
 
 - code-hub shares behind its login are unsupported (its `hub_auth` cookie is `SameSite=Lax`, which Chromium drops in the tab's cross-site iframe).
