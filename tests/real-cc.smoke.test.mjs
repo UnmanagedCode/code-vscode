@@ -8,8 +8,8 @@ import { FRAME_ANCESTOR_SOURCES } from '../plugin/embed.mjs';
 
 const { shapeChip } = createRequire(import.meta.url)('../extension/src/chipShape.js');
 
-const enabled = process.env.RUN_REAL_CC === '1' && !!process.env.CC_URL;
-const skip = enabled ? false : 'set RUN_REAL_CC=1 and CC_URL to run against a scratch cc';
+// With RUN_REAL_CC=1 a missing CC_URL fails (the first test); only an unset RUN_REAL_CC skips.
+const skip = process.env.RUN_REAL_CC === '1' ? false : 'set RUN_REAL_CC=1 and CC_URL to run against a scratch cc';
 const cc = (process.env.CC_URL ?? '').replace(/\/+$/, '');
 
 function realRelay() {
@@ -25,6 +25,10 @@ function realRelay() {
     return replies.find((r) => r.reqId === reqId);
   };
 }
+
+test('CC_URL names the scratch cc', { skip }, () => {
+  assert.ok(process.env.CC_URL, 'CC_URL is not set');
+});
 
 test('cc serves its document under the plugin with a base and the VS Code framing policy', { skip }, async () => {
   const res = await fetch(`${cc}/plugins/code-vscode/?focus=x`);

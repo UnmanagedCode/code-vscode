@@ -414,3 +414,38 @@ test('a visible tab whose write failed is retried only by a real hidden-to-visib
   await settle();
   assert.equal(t.writes('s2').length, 2);
 });
+
+const themeMsgs = (panel) => panel.webview.posted.filter((m) => m.type === 'theme');
+
+test('a color theme change tells every tab: visible, hidden and unbound; high contrast maps to its light or dark', async () => {
+  const t = setup();
+  await openTwo(t);
+  t.fake.panels[1].setVisible(false);
+  const unbound = t.fake.makePanel({ auto: false });
+  await t.tabs.serializer.deserializeWebviewPanel(unbound, { sessionId: null });
+  const K = t.fake.vscode.ColorThemeKind;
+
+  t.fake.fireColorTheme(K.HighContrastLight);
+  for (const p of [t.fake.panels[0], t.fake.panels[1], unbound]) assert.deepEqual(themeMsgs(p), [{ type: 'theme', theme: 'light' }]);
+
+  t.fake.fireColorTheme(K.HighContrast);
+  for (const p of [t.fake.panels[0], t.fake.panels[1], unbound]) assert.deepEqual(themeMsgs(p).at(-1), { type: 'theme', theme: 'dark' });
+});
+
+test('a tab opened after a theme change renders the current theme in its document URL and body', async () => {
+  const t = setup();
+  t.fake.fireColorTheme(t.fake.vscode.ColorThemeKind.Light);
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.tabs.open();
+  const shown = t.fake.panels[0].webview.posted.find((m) => m.type === 'showDocument');
+  assert.match(shown.url, /focus=s1&theme=light$/);
+  assert.match(t.fake.panels[0].webview.html, /data-theme="light"/);
+});
+
+test('after dispose no theme change is posted', async () => {
+  const t = setup();
+  await openTwo(t);
+  t.tabs.dispose();
+  t.fake.fireColorTheme(t.fake.vscode.ColorThemeKind.Light);
+  assert.deepEqual(themeMsgs(t.fake.panels[0]), []);
+});

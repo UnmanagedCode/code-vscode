@@ -1,5 +1,6 @@
 // The embed document: cc's own `/` page, re-served under the plugin prefix so a
 // VS Code webview may frame it.
+import { themeScript } from './embedTheme.mjs';
 
 /** The plugin's id; the proxy prefix this plugin is served under ends with `/plugins/<id>`. */
 export const PLUGIN_ID = 'code-vscode';
@@ -24,12 +25,12 @@ export function ccRootFromPrefix(prefix) {
   return SAFE_ROOT.test(root) ? root : '';
 }
 
-/** `html` with `<base href="<root>/">` as the first child of `<head>`, or null when it has no `<head>`. */
-export function injectBase(html, root) {
+/** `html` with `<base href="<root>/">` and the theme shim as the first children of `<head>` (ahead of cc's own scripts), or null when it has no `<head>`. */
+export function injectHead(html, root) {
   const head = /<head(?:\s[^>]*)?>/i.exec(html);
   if (!head) return null;
   const at = head.index + head[0].length;
-  return `${html.slice(0, at)}<base href="${root}/">${html.slice(at)}`;
+  return `${html.slice(0, at)}<base href="${root}/"><script>${themeScript()}</script>${html.slice(at)}`;
 }
 
 /** Upstream's CSP with its frame-ancestors directive replaced (or appended when it has none). */
@@ -45,7 +46,7 @@ function plain(res, status, text) {
   res.end(text);
 }
 
-/** Serves cc's document with the base injected and the framing policy widened; 502 when it cannot. */
+/** Serves cc's document with the base and theme shim injected and the framing policy widened; 502 when it cannot. */
 export async function serveDocument({ upstream, root, res, fetchImpl = fetch }) {
   let page;
   try {
@@ -58,7 +59,7 @@ export async function serveDocument({ upstream, root, res, fetchImpl = fetch }) 
     plain(res, 502, `cc answered ${page.status} for its document at ${upstream}/`);
     return;
   }
-  const body = injectBase(await page.text(), root);
+  const body = injectHead(await page.text(), root);
   if (body === null) {
     plain(res, 502, 'cc\'s document has no <head>; cannot inject <base>');
     return;

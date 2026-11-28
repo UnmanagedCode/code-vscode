@@ -8,7 +8,7 @@ function setup() {
   const fake = createFakeVscode();
   const make = (opts) => {
     const panel = fake.makePanel({ auto: false, ...opts });
-    const view = createTabView({ vscode: fake.vscode, extensionUri: 'ext', randomBytes: () => ({ toString: () => 'n' }), panel });
+    const view = createTabView({ vscode: fake.vscode, extensionUri: 'ext', randomBytes: () => ({ toString: () => 'n' }), panel, getTheme: () => 'dark' });
     const events = [];
     for (const n of ['ready', 'connect', 'close']) view.on(n, () => events.push(n));
     view.on('viewState', (s) => events.push(['viewState', s]));
@@ -119,4 +119,22 @@ test('load renders the session id into the page, showMessage renders an unbound 
   a.view.showMessage('hello');
   assert.match(a.panel.webview.html, /data-session-id=""/);
   assert.doesNotMatch(a.panel.webview.html, /<iframe/);
+});
+
+test('every render carries the current theme as data-theme', () => {
+  const { make } = setup();
+  const a = make();
+  a.view.load({ ccOrigin: 'http://h', relayUrl: 'http://h/r', documentUrl: 'http://h/d', sessionId: 's1' });
+  assert.match(a.panel.webview.html, /data-theme="dark"/);
+});
+
+test('setTheme posts the theme to the webview and is a no-op once disposed', () => {
+  const { make } = setup();
+  const a = make();
+  a.view.setTheme('light');
+  assert.deepEqual(a.panel.webview.posted.at(-1), { type: 'theme', theme: 'light' });
+  const count = a.panel.webview.posted.length;
+  a.panel.dispose();
+  a.view.setTheme('dark');
+  assert.equal(a.panel.webview.posted.length, count);
 });

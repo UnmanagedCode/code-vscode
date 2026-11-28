@@ -5,7 +5,7 @@ const require = createRequire(import.meta.url);
 const { createTab, RELAY_READY_TIMEOUT_MS } = require('../extension/src/tab.js');
 const { endpoints } = require('../extension/src/endpoints.js');
 
-function setup({ serverUrl = 'http://127.0.0.1:8787', external = serverUrl, conductors = [], readyFails = false, readyGate = null } = {}) {
+function setup({ theme: initialTheme = 'dark', serverUrl = 'http://127.0.0.1:8787', external = serverUrl, conductors = [], readyFails = false, readyGate = null } = {}) {
   const log = { view: [], messages: [], writer: [], pushes: 0, states: 0, unbound: [] };
   const vscode = {
     window: {
@@ -16,6 +16,7 @@ function setup({ serverUrl = 'http://127.0.0.1:8787', external = serverUrl, cond
     env: { asExternalUri: async () => ({ toString: () => external }) },
     Uri: { parse: (s) => s },
   };
+  const current = { theme: initialTheme };
   let disposed = false;
   const view = {
     isDisposed: () => disposed,
@@ -30,12 +31,12 @@ function setup({ serverUrl = 'http://127.0.0.1:8787', external = serverUrl, cond
   const writer = { enable: () => log.writer.push('enable'), disable: () => log.writer.push('disable'), dispose: () => log.writer.push('dispose') };
   const tab = createTab({
     vscode, view, writer,
-    endpoints: () => endpoints({ vscode, getServerUrl: () => serverUrl }),
+    endpoints: () => endpoints({ vscode, getServerUrl: () => serverUrl, getTheme: () => current.theme }),
     onState: () => { log.states += 1; },
     onUnbound: (t, sid) => log.unbound.push(sid),
     pushTo: () => { log.pushes += 1; },
   });
-  return { tab, log, close: () => { disposed = true; } };
+  return { tab, log, current, close: () => { disposed = true; } };
 }
 
 const live = [{ sessionId: 's1', displayLabel: 'Refactor auth', status: 'idle' }, { sessionId: 's2', displayLabel: 'Fix build', status: 'busy' }];
@@ -44,7 +45,7 @@ test('start loads relay and document for the sid, labels from listConductors, en
   const t = setup({ conductors: live });
   await t.tab.start('s2');
   const load = t.log.view.find((v) => v[0] === 'load')[1];
-  assert.equal(load.documentUrl, 'http://127.0.0.1:8787/plugins/code-vscode/?focus=s2');
+  assert.equal(load.documentUrl, 'http://127.0.0.1:8787/plugins/code-vscode/?focus=s2&theme=dark');
   assert.equal(load.sessionId, 's2');
   assert.equal(t.tab.sid, 's2');
   assert.deepEqual([t.tab.state.kind, t.tab.label], ['connected', 'Fix build']);
@@ -68,7 +69,7 @@ test('bind uses the already loaded relay: shows the document for the sid and con
   const t = setup();
   await t.tab.bind('s9', 'New conductor');
   assert.equal(t.log.view.some((v) => v[0] === 'load'), false);
-  assert.deepEqual(t.log.view.find((v) => v[0] === 'document'), ['document', 'http://127.0.0.1:8787/plugins/code-vscode/?focus=s9', 's9']);
+  assert.deepEqual(t.log.view.find((v) => v[0] === 'document'), ['document', 'http://127.0.0.1:8787/plugins/code-vscode/?focus=s9&theme=dark', 's9']);
   assert.equal(t.tab.state.kind, 'connected');
   assert.equal(t.log.pushes, 1);
 });
@@ -92,7 +93,7 @@ test('relay URLs join onto the external URL, with and without a base path', asyn
   const based = setup({ external: 'https://host.example/cc' });
   await based.tab.start('s1');
   const b = based.log.view.find((v) => v[0] === 'load')[1];
-  assert.deepEqual([b.ccOrigin, b.relayUrl, b.documentUrl], ['https://host.example', 'https://host.example/cc/plugins/code-vscode/relay', 'https://host.example/cc/plugins/code-vscode/?focus=s1']);
+  assert.deepEqual([b.ccOrigin, b.relayUrl, b.documentUrl], ['https://host.example', 'https://host.example/cc/plugins/code-vscode/relay', 'https://host.example/cc/plugins/code-vscode/?focus=s1&theme=dark']);
 });
 
 test('SESSION_NOT_LIVE unbinds the tab: writer disabled, ended page shown, sid released, warning names the label', async () => {
@@ -163,4 +164,13 @@ test('a chip result that arrives after the tab closed notifies nothing and chang
   assert.equal(t.log.view.length, shown);
   assert.equal(t.tab.state.kind, 'connected');
   assert.deepEqual(t.log.unbound, []);
+});
+
+test('the document URL carries the theme current at each call: a theme change between start and bind shows in the later URL', async () => {
+  const t = setup({ theme: 'light' });
+  await t.tab.start('s1');
+  assert.match(t.log.view.find((v) => v[0] === 'load')[1].documentUrl, /&theme=light$/);
+  t.current.theme = 'dark';
+  await t.tab.bind('s2', 'x');
+  assert.match(t.log.view.find((v) => v[0] === 'document')[1], /&theme=dark$/);
 });

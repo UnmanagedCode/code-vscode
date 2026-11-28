@@ -10,9 +10,9 @@ const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', 
 /**
  * The webview document. `ccOrigin` + `relayUrl` embed the hidden relay frame; `documentUrl` also embeds cc;
  * `message` shows text with a Connect button. `sessionId` is persisted by webview.js as the panel's state so a restored
- * tab knows its session. Scripts need `nonce`; frames are limited to `ccOrigin`.
+ * tab knows its session. `theme` ('dark' | 'light') is what webview.js tells the cc frame. Scripts need `nonce`; frames are limited to `ccOrigin`.
  */
-function renderHtml({ nonce, cspSource, scriptUri, ccOrigin = null, relayUrl = null, documentUrl = null, message = null, sessionId = null }) {
+function renderHtml({ nonce, cspSource, scriptUri, ccOrigin = null, relayUrl = null, documentUrl = null, message = null, sessionId = null, theme = null }) {
   const csp = [
     "default-src 'none'",
     `frame-src ${ccOrigin ?? "'none'"}`,
@@ -28,7 +28,7 @@ function renderHtml({ nonce, cspSource, scriptUri, ccOrigin = null, relayUrl = n
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <style>html,body{height:100%;margin:0;padding:0}iframe{border:0;width:100%;height:100%}iframe[hidden]{display:none}main{padding:12px}</style>
-</head><body data-cc-origin="${escapeHtml(ccOrigin ?? '')}" data-session-id="${escapeHtml(sessionId ?? '')}">${notice}${frames}<script nonce="${nonce}" src="${escapeHtml(scriptUri)}"></script></body></html>`;
+</head><body data-cc-origin="${escapeHtml(ccOrigin ?? '')}" data-session-id="${escapeHtml(sessionId ?? '')}" data-theme="${escapeHtml(theme ?? '')}">${notice}${frames}<script nonce="${nonce}" src="${escapeHtml(scriptUri)}"></script></body></html>`;
 }
 
 function newNonce(randomBytes) {
@@ -47,9 +47,9 @@ function createPanel(vscode, extensionUri) {
 
 /**
  * One panel's channel: adopts `panel` (new or restored) and owns its ready flag, pending requests and rendering.
- * deps: {vscode, extensionUri, randomBytes(n), panel}. Events (`on(name, fn)`): ready, connect, close, viewState({active, visible}).
+ * deps: {vscode, extensionUri, randomBytes(n), panel, getTheme()}. Events (`on(name, fn)`): ready, connect, close, viewState({active, visible}).
  */
-function createTabView({ vscode, extensionUri, randomBytes, panel }) {
+function createTabView({ vscode, extensionUri, randomBytes, panel, getTheme }) {
   let ready = false;
   let disposed = false;
   let readyWaiters = [];
@@ -86,6 +86,7 @@ function createTabView({ vscode, extensionUri, randomBytes, panel }) {
       nonce: newNonce(randomBytes),
       cspSource: webview.cspSource,
       scriptUri: webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'media', 'webview.js')).toString(),
+      theme: getTheme(),
       ...args,
     });
   }
@@ -123,6 +124,8 @@ function createTabView({ vscode, extensionUri, randomBytes, panel }) {
       if (disposed) throw new Error('the cc tab is not open');
       panel.webview.postMessage({ type: 'showDocument', url, sessionId });
     },
+    /** Tells the webview to switch the cc frame to `theme` ('dark' | 'light'), no reload. */
+    setTheme(theme) { if (!disposed) panel.webview.postMessage({ type: 'theme', theme }); },
     /** Resolves once the relay frame reports ready; rejects after `ms` or when the tab closes. */
     whenReady(ms) {
       if (ready) return Promise.resolve();

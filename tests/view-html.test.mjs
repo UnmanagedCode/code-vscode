@@ -39,3 +39,8 @@ test('renderHtml puts the session id on body as data-session-id, empty when unbo
   assert.match(bound, /<body[^>]* data-session-id="s&quot;1"/);
   assert.match(renderHtml({ ...base, message: 'x' }), /<body[^>]* data-session-id=""/);
 });
+
+test('renderHtml puts the theme on body as data-theme, escaped', () => {
+  assert.match(renderHtml({ ...base, ccOrigin: 'http://h', relayUrl: 'http://h/r', theme: 'dark' }), /<body[^>]* data-theme="dark"/);
+  assert.match(renderHtml({ ...base, message: 'x', theme: 'a"b' }), /<body[^>]* data-theme="a&quot;b"/);
+});

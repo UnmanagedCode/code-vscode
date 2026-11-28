@@ -131,3 +131,14 @@ test('/health answers ok and an unknown path answers 404', async () => {
   assert.equal((await fetch(base + '/nope')).status, 404);
   assert.equal((await fetch(base + '/relayCore.mjs/../server.mjs')).status, 404);
 });
+
+test('the document carries the theme shim right after <base>, ahead of the upstream document\'s own scripts', async () => {
+  upstreamBehavior = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<!doctype html><html><head><meta charset="utf-8"><script>/*upstream*/</script></head><body></body></html>');
+  };
+  const html = await (await fetch(base + '/?theme=dark')).text();
+  const head = html.slice(html.indexOf('<head>') + '<head>'.length);
+  assert.match(head, /^<base href="\/"><script>[\s\S]*code-vscode:theme[\s\S]*<\/script><meta charset/);
+  assert.ok(html.indexOf('code-vscode:theme') < html.indexOf('/*upstream*/'));
+});

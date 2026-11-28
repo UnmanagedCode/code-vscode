@@ -7,6 +7,7 @@ const { createTab } = require('./tab');
 const { createChipWriter } = require('./chipWriter');
 const { endpoints } = require('./endpoints');
 const { pickerItems, pickConductor } = require('./picker');
+const { themeOf, currentTheme } = require('./theme');
 
 const STATUS_TEXT = {
   connecting: () => 'cc: connecting',
@@ -22,10 +23,12 @@ const STATUS_TEXT = {
  *   vscode — window.createWebviewPanel / showQuickPick / showErrorMessage / createStatusBarItem and the tabs' own needs
  *   extensionUri, randomBytes(n)
  *   getServerUrl() — the codeConductor.serverUrl setting
+ *   vscode.window.onDidChangeActiveColorTheme — every tab, hidden or not, is told the new theme
  *   source — chipSync's refresh() and latestShown(column)
  *   takeLegacySessionId() — migrations: the session of the pre-upgrade single tab, once
  */
 function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, source, takeLegacySessionId }) {
+  const getTheme = () => currentTheme(vscode);
   const bar = vscode.window.createStatusBarItem();
   bar.command = 'codeConductor.open';
   // Every tab, in creation order; bySid holds the bound ones — at most one tab per session.
@@ -56,7 +59,7 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, source, t
   }
 
   function adopt(panel) {
-    const view = createTabView({ vscode, extensionUri, randomBytes, panel });
+    const view = createTabView({ vscode, extensionUri, randomBytes, panel, getTheme });
     let tab;
     const writer = createChipWriter({
       send: (message) => (tab.sid ? view.request({ ...message, sid: tab.sid }) : Promise.resolve({ ok: false, code: 'SESSION_NOT_LIVE' })),
@@ -64,7 +67,7 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, source, t
     });
     tab = createTab({
       vscode, view, writer,
-      endpoints: () => endpoints({ vscode, getServerUrl }),
+      endpoints: () => endpoints({ vscode, getServerUrl, getTheme }),
       onState: refreshBar,
       onUnbound: (t, sid) => { if (bySid.get(sid) === t) bySid.delete(sid); },
       pushTo,
@@ -170,6 +173,12 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, source, t
     } finally { picking = false; }
   }
 
+  // Hidden panels keep their context (retainContextWhenHidden), so every tab gets the message.
+  const themeSub = vscode.window.onDidChangeActiveColorTheme((e) => {
+    const theme = themeOf(vscode, e.kind);
+    for (const tab of all) tab.view.setTheme(theme);
+  });
+
   refreshBar();
 
   return {
@@ -195,7 +204,7 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, source, t
         }
       },
     },
-    dispose() { bar.dispose(); },
+    dispose() { bar.dispose(); themeSub.dispose(); },
   };
 }
 
