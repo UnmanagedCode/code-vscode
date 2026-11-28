@@ -44,3 +44,7 @@ test('contributed commands are exactly those registered', () => {
   const contributed = new Set(manifest.contributes.commands.map((c) => c.command));
   assert.deepEqual([...contributed].sort(), [...registered].sort());
 });
+
+test('the extension runs on the UI side when installed locally and falls back to the workspace side', () => {
+  assert.deepEqual(manifest.extensionKind, ['ui', 'workspace']);
+});

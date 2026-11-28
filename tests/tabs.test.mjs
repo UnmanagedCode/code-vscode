@@ -17,7 +17,7 @@ function setup({ conductors = live, stored, current = null, relay, serverUrl } =
   const source = { current, shown: null, columns: [], refresh: () => source.current, latestShown: (c) => { source.columns.push(c); return source.shown; } };
   const tabs = createTabs({
     vscode: fake.vscode, extensionUri: 'ext', randomBytes: () => ({ toString: () => 'n' }),
-    getServerUrl: () => fake.config.serverUrl, source,
+    getServerUrl: () => fake.config.serverUrl, source, extensionKind: fake.vscode.ExtensionKind.Workspace,
     takeLegacySessionId: () => takeLegacySessionId(workspaceState),
   });
   const pickLabel = (label) => (items) => items.find((i) => i.label === label);

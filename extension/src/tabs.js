@@ -23,11 +23,12 @@ const STATUS_TEXT = {
  *   vscode — window.createWebviewPanel / showQuickPick / showErrorMessage / createStatusBarItem and the tabs' own needs
  *   extensionUri, randomBytes(n)
  *   getServerUrl() — the codeConductor.serverUrl setting
+ *   extensionKind — vscode.ExtensionKind of the side this extension runs on; passed to endpoints
  *   vscode.window.onDidChangeActiveColorTheme — every tab, hidden or not, is told the new theme
  *   source — chipSync's refresh() and latestShown(column)
  *   takeLegacySessionId() — migrations: the session of the pre-upgrade single tab, once
  */
-function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, source, takeLegacySessionId }) {
+function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extensionKind, source, takeLegacySessionId }) {
   const getTheme = () => currentTheme(vscode);
   const bar = vscode.window.createStatusBarItem();
   bar.command = 'codeConductor.open';
@@ -67,7 +68,7 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, source, t
     });
     tab = createTab({
       vscode, view, writer,
-      endpoints: () => endpoints({ vscode, getServerUrl, getTheme }),
+      endpoints: () => endpoints({ vscode, getServerUrl, getTheme, extensionKind }),
       onState: refreshBar,
       onUnbound: (t, sid) => { if (bySid.get(sid) === t) bySid.delete(sid); },
       pushTo,

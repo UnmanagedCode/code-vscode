@@ -14,53 +14,36 @@ Details: [docs/features.md](docs/features.md).
 ## Quick start
 
 1. **Plugin.** Put this repo in cc's projects root (`PROJECTS_ROOT`) as a project or clone. In cc: Settings → Plugins → Rescan → Enable `code-vscode`. Its backend starts lazily on the tab's first request.
-2. **Extension.** `make install` builds `extension/code-vscode-<version>.vsix` and installs it with the `code` CLI. Without `code` on PATH, run `make package` and use Extensions → "Install from VSIX…".
-3. Set `codeConductor.serverUrl` (default `http://127.0.0.1:8787`, cc's standard local URL) to cc as seen from the machine the extension runs on.
+2. **Extension.** `make install` builds `extension/code-vscode-<version>.vsix` and installs it with the `code` CLI. Run it in a terminal on the machine running VS Code desktop, not in a Remote window's integrated terminal (its `code` installs on the remote). Without `code` on PATH, run `make package` and use Extensions → "Install from VSIX…".
+3. Set `codeConductor.serverUrl` (default `http://127.0.0.1:8787`, cc's standard local URL) to cc as seen from the machine the extension runs on: the local machine by default, also in Remote windows (see "Remote windows").
 4. Run **cc: Open** (or click the editor-title button).
 
 ## Supported setups
 
 - A local cc.
-- A cc forwarded to loopback: `ssh -L 8787:127.0.0.1:8787 <host>` with the default URL, or in a VS Code Remote window the host's loopback URL (`asExternalUri` forwards it).
+- A cc forwarded to loopback: `ssh -L 8787:127.0.0.1:8787 <host>` with the default URL, also from a Remote window (see "Remote windows").
 - Any HTTPS cc URL that needs no login.
 
-## Dev Container window, cc on the Docker host
+## Remote windows
 
-The manifest declares no `extensionKind`, so in a Dev Container window the extension runs inside the container. There `codeConductor.serverUrl` is resolved in the container, whose loopback is not the host's, and `asExternalUri` forwards a port nothing listens on. Pick one fix, best first.
+The manifest declares `"extensionKind": ["ui", "workspace"]`. In a Remote window (Dev Container, Remote-SSH, WSL, Codespaces) the extension runs on the local VS Code side when it is installed locally. `codeConductor.serverUrl` is then resolved on the local machine and used as written, never forwarded.
 
-None of A–C has been exercised in a real Dev Container window.
+Not exercised in a real Remote window.
 
-**A. Run the extension on the UI side** (VS Code desktop on the same machine as cc). Install the `.vsix` in the local VS Code, not in the container, and add to the user settings:
+- **Dev Container, cc on the Docker host** (VS Code desktop on that machine): the default URL reaches cc. Nothing is needed in `devcontainer.json`.
+- **Install it locally:** `make install` from a host terminal, as in Quick start. If it is installed only on the remote (`customizations.vscode.extensions` in `devcontainer.json`, or `make install` inside the container), VS Code runs it there; the URL is then the remote's loopback, forwarded with `asExternalUri`.
+- **Chips:** a remote document's `path:` is its path on the remote (from the `vscode-remote` URI), and empty-selection file chips work. There is no path mapping: the conductor reads that path where cc runs.
 
-```json
-"remote.extensionKind": { "code-conductor.code-vscode": ["ui"] }
-```
+**cc on the remote** (Remote-SSH, Codespaces, a cc inside the container). Pick one:
 
-The id is `publisher.name` from `extension/package.json`. Reload the window.
+- **Opt out of the local side.** In user settings:
 
-- `codeConductor.serverUrl` is then resolved on the local machine, so the default reaches cc's host loopback; `asExternalUri` is a no-op there.
-- The extension only talks to the VS Code API, never to `fs` or `child_process`, so it needs no access to the container's files.
-- Chip `path:` is the document URI (`vscode-remote://…`), not a container or host path: workspace documents are not `file:` documents on the UI side.
-- An empty selection writes no file chip (it needs the `file` scheme); selections still chip, with their text.
-- Don't set `extensionKind` in the manifest: `ui` would break Remote-SSH, where cc is on the remote.
+  ```json
+  "remote.extensionKind": { "code-conductor.code-vscode": ["workspace"] }
+  ```
 
-**B. Host networking.** In `devcontainer.json`: `"runArgs": ["--network=host"]`. Needs Docker Engine on Linux, or Docker Desktop 4.34+ with Settings → Resources → Network → "Enable host networking". The container shares the host's network stack, so every host port is reachable from it; Docker ignores `-p`/`--publish` in this mode. The default `serverUrl` then works unchanged.
-
-**C. A forwarder inside the container.** Needs `socat` in the image. In `devcontainer.json`:
-
-```json
-"postStartCommand": "nohup sh -c 'socat TCP-LISTEN:8787,bind=127.0.0.1,fork,reuseaddr TCP:host.docker.internal:8787 &' >/tmp/socat-cc.log 2>&1"
-```
-
-`postStartCommand` runs under `/bin/sh` in string form and must exit, or the container won't start. The listener is spawned from inside `nohup sh -c '…&'`, the form a VS Code Remote maintainer suggested when a plainly backgrounded last command did not survive; the dev-containers docs themselves give no pattern for background processes. The log is `/tmp/socat-cc.log`.
-
-- **Docker Desktop:** `host.docker.internal` resolves inside containers. Docker's docs don't say whether it reaches a service bound only to the host's loopback, such as cc's default bind. If it doesn't, use the Linux Engine host-side forwarder below.
-- **Docker Engine on Linux:** also add `"runArgs": ["--add-host=host.docker.internal:host-gateway"]`. `host-gateway` resolves to the default bridge's address (`host-gateway-ip` in `dockerd`), and a loopback-bound cc does not listen there. Run a host-side forwarder from that address to cc, e.g. `socat TCP-LISTEN:8787,bind=<bridge address>,fork,reuseaddr TCP:127.0.0.1:8787`. It exposes cc's API to every container on that bridge.
-
-**Don't:**
-
-- Set `serverUrl` to `http://host.docker.internal:8787`: plain `http://` on a non-loopback address is unsupported (see Known limitations).
-- Start cc with `HOST=0.0.0.0` (cc's bind address): cc's API is open to anything that reaches its port.
+  The id is `publisher.name` from `extension/package.json`. Install the extension on the remote too (Extensions view → "Install in <remote>"); with `workspace` only, a local-only install does not run. Reload. `serverUrl` is then resolved on the remote and a loopback URL is forwarded with `asExternalUri`.
+- **Keep it local and forward the port:** Ports view → Forward a Port → 8787, or `ssh -L 8787:127.0.0.1:8787 <host>`, with the default URL. If local 8787 is taken (a local cc), forward to another local port and set `serverUrl` to it.
 
 ## Known limitations
 

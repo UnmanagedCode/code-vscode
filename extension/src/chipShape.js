@@ -47,22 +47,31 @@ function dataOf({ path, languageId, text }, first, last) {
   return head + text.slice(0, keep) + marker(text.length - keep);
 }
 
+// Documents whose path is a file path: local files, and workspace files seen from the UI side of a Remote window.
+const FILE_SCHEMES = new Set(['file', 'vscode-remote']);
+
 const FILE_NOTE = 'This file is open in the editor; its contents are not included.';
 
 /**
  * snapshot: {fileName, path, languageId, scheme, isClosed, selection: {start, end: {line, character}}, text}
- * `path` is the file's path for a file document and the URI string otherwise.
+ * `path` is the file's path for a `file` document, the URI's path for a `vscode-remote` document, and the URI string otherwise.
  * Returns {kind: 'selection', title, data} for a selection; {kind: 'file', key, title, data} (path only, no
- * contents) for an empty selection in an open `file` document; null for anything else.
+ * contents) for an empty selection in an open `file` or `vscode-remote` document; null for anything else.
  */
 function shapeChip(snapshot) {
   if (!isEmpty(snapshot.selection)) {
     const [first, last] = lineRange(snapshot.selection);
     return { kind: 'selection', title: titleOf(snapshot.fileName, rangeSuffix(first, last)), data: dataOf(snapshot, first, last) };
   }
-  if (snapshot.scheme !== 'file' || snapshot.isClosed) return null;
+  if (!FILE_SCHEMES.has(snapshot.scheme) || snapshot.isClosed) return null;
   const head = `path: ${capped(snapshot.path, PATH_MAX)}\nlanguage: ${capped(snapshot.languageId, LANGUAGE_MAX)}\n\n`;
   return { kind: 'file', key: snapshot.path, title: titleOf(snapshot.fileName), data: head + FILE_NOTE };
+}
+
+// fsPath is computed for the UI's platform, so a remote document keeps the URI's own path.
+function pathOf(uri) {
+  if (uri.scheme === 'file') return uri.fsPath;
+  return FILE_SCHEMES.has(uri.scheme) ? uri.path : uri.toString();
 }
 
 /** A snapshot of a vscode TextEditor's primary selection. The document's text is read for the selection only. */
@@ -71,7 +80,7 @@ function snapshotOf(editor) {
   const { uri } = document;
   return {
     fileName: document.fileName,
-    path: uri.scheme === 'file' ? uri.fsPath : uri.toString(),
+    path: pathOf(uri),
     languageId: document.languageId,
     scheme: uri.scheme,
     isClosed: document.isClosed,
