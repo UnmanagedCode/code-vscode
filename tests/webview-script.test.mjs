@@ -67,3 +67,17 @@ test('without a cc frame or a known theme nothing is forwarded', () => {
   noTheme.ccLoad();
   assert.equal(toCc(noTheme).length, 0);
 });
+
+test('nothing the cc frame posts is acted on: no relay request, document change or theme forward', () => {
+  const t = run({ theme: 'dark' });
+  const fromCc = (data) => ({ source: t.frames.cc.contentWindow, origin: 'http://cc.test', data });
+  const statesBefore = t.states.length;
+  t.message(fromCc({ type: 'relayRequest', msg: { reqId: '1', op: 'health' } }));
+  t.message(fromCc({ type: 'showDocument', url: 'http://cc.test/other', sessionId: 'x' }));
+  t.message(fromCc({ type: 'theme', theme: 'light' }));
+  assert.deepEqual(t.posted, []);
+  assert.equal(t.frames.cc.src, '');
+  assert.equal(t.states.length, statesBefore);
+  t.ccLoad(); // the theme is still the one from data-theme, not the one the cc frame asked for
+  assert.equal(JSON.parse(JSON.stringify(t.posted.at(-1)[1])).theme, 'dark');
+});

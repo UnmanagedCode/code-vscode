@@ -10,6 +10,16 @@ function fakeWindow(search) {
     setItem(k, v) { this.writes.push(['set', k, v]); this.data[k] = v; }
     removeItem(k) { this.writes.push(['remove', k]); delete this.data[k]; }
   }
+  // Like a real Storage, an assignment or defineProperty on the instance is the named-property setter: it stores an item
+  // (so `localStorage.getItem = fn` creates a "getItem" entry) instead of shadowing the method.
+  const storage = (data) => {
+    const raw = new Storage(data);
+    const record = (p, v) => { raw.writes.push(['set', p, v]); raw.data[p] = v; return true; };
+    return new Proxy(raw, {
+      set: (_t, p, v) => (typeof p === 'string' ? record(p, v) : false),
+      defineProperty: (_t, p, d) => (typeof p === 'string' ? record(p, d.value) : false),
+    });
+  };
   const win = new EventTarget();
   const dark = new Set();
   const originalQueries = [];
@@ -18,8 +28,8 @@ function fakeWindow(search) {
     MediaQueryListEvent: class extends Event { constructor(type, init) { super(type); Object.assign(this, init); } },
     location: { search },
     parent: { id: 'parent' },
-    localStorage: new Storage({ [THEME_STORAGE_KEY]: 'light', other: 'x' }),
-    sessionStorage: new Storage({ [THEME_STORAGE_KEY]: 'sess' }),
+    localStorage: storage({ [THEME_STORAGE_KEY]: 'light', other: 'x' }),
+    sessionStorage: storage({ [THEME_STORAGE_KEY]: 'sess' }),
     matchMedia(q) { originalQueries.push(q); return { original: true, q }; },
     document: { documentElement: { classList: { toggle: (c, on) => { if (on) dark.add(c); else dark.delete(c); }, contains: (c) => dark.has(c) } } },
   });
@@ -35,6 +45,13 @@ function fakeWindow(search) {
 
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 const install = (search) => { const win = fakeWindow(search); installThemeShim(win, THEME_STORAGE_KEY, THEME_MESSAGE_TYPE); return win; };
+// Nothing may reach either storage: no write call, no instance assignment, the seeded items intact.
+const assertNoStorageWrites = (win) => {
+  assert.deepEqual(win.localStorage.writes, []);
+  assert.deepEqual(win.sessionStorage.writes, []);
+  assert.deepEqual(win.localStorage.data, { [THEME_STORAGE_KEY]: 'light', other: 'x' });
+  assert.deepEqual(win.sessionStorage.data, { [THEME_STORAGE_KEY]: 'sess' });
+};
 const msg = (theme) => ({ type: THEME_MESSAGE_TYPE, theme });
 
 test('?theme=dark: first paint is dark and the emulated dark query matches', () => {
@@ -61,9 +78,7 @@ test('the stored choice reads as absent from localStorage only; other keys and s
   assert.equal(win.localStorage.getItem(THEME_STORAGE_KEY), null);
   assert.equal(win.localStorage.getItem('other'), 'x');
   assert.equal(win.sessionStorage.getItem(THEME_STORAGE_KEY), 'sess');
-  assert.deepEqual(win.localStorage.writes, []);
-  assert.deepEqual(win.sessionStorage.writes, []);
-  assert.equal(win.localStorage.data[THEME_STORAGE_KEY], 'light', 'the stored value itself is untouched');
+  assertNoStorageWrites(win);
 });
 
 test('a theme message from the parent webview flips the query and fires change once on every kind of listener', () => {
@@ -76,6 +91,7 @@ test('a theme message from the parent webview flips the query and fires change o
   win.post(msg('light'));
   assert.equal(q.matches, false);
   assert.deepEqual(events, [['listener', false], ['legacy', false], ['onchange', false]]);
+  assertNoStorageWrites(win);
 });
 
 test('a removed listener is not called', () => {
@@ -102,6 +118,7 @@ test('messages from a wrong origin, wrong source, wrong type, invalid theme or a
   win.post(null);
   assert.equal(fired, 0);
   assert.equal(q.matches, true);
+  assertNoStorageWrites(win);
 });
 
 test('without ?theme=dark|light nothing is patched', () => {
@@ -117,9 +134,20 @@ test('without ?theme=dark|light nothing is patched', () => {
   }
 });
 
-test('themeScript ships the same function, bound to the real key and message type', () => {
-  const script = themeScript();
-  assert.ok(script.includes(JSON.stringify(THEME_STORAGE_KEY)));
-  assert.ok(script.includes(JSON.stringify(THEME_MESSAGE_TYPE)));
-  assert.doesNotThrow(() => new Function(script));
+test('the shipped themeScript() text, run against a window, hides the real key, paints, and obeys the real message type', () => {
+  const win = fakeWindow('?theme=dark');
+  new Function('window', themeScript())(win); // no module scope: a closure over this file or the module would throw here
+  assert.equal(win.isDark(), true);
+  assert.equal(win.matchMedia(DARK_QUERY).matches, true);
+  assert.equal(win.localStorage.getItem(THEME_STORAGE_KEY), null, 'bound to the storage key, not the message type');
+  assert.equal(win.localStorage.getItem('other'), 'x');
+  const q = win.matchMedia(DARK_QUERY);
+  let fired = 0;
+  q.addEventListener('change', () => { fired += 1; });
+  win.post({ type: THEME_STORAGE_KEY, theme: 'light' });
+  assert.equal(fired, 0, 'the storage key is not the message type');
+  win.post(msg('light'));
+  assert.equal(fired, 1);
+  assert.equal(q.matches, false);
+  assertNoStorageWrites(win);
 });

@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 import { launchChrome } from './support/cdp.mjs';
 import { THEME_STORAGE_KEY, THEME_MESSAGE_TYPE } from '../plugin/embedTheme.mjs';
 
-const enabled = process.env.RUN_REAL_CC === '1' && !!process.env.CC_URL;
-const skip = enabled ? false : 'set RUN_REAL_CC=1 and CC_URL to run against a scratch cc';
+// With RUN_REAL_CC=1 a missing CC_URL or CHROME_BIN fails the tests; only an unset RUN_REAL_CC skips them.
+const skip = process.env.RUN_REAL_CC === '1' ? false : 'set RUN_REAL_CC=1, CC_URL and CHROME_BIN to run against a scratch cc';
 const cc = (process.env.CC_URL ?? '').replace(/\/+$/, '');
 const opposite = (t) => (t === 'dark' ? 'light' : 'dark');
 const json = JSON.stringify;
@@ -17,6 +17,7 @@ let browser;
 after(async () => { await browser?.close(); });
 
 async function chrome() {
+  if (!process.env.CC_URL) throw new Error('CC_URL is not set: point it at a scratch cc with the code-vscode plugin enabled');
   if (!process.env.CHROME_BIN) throw new Error('CHROME_BIN is not set: point it at a Chromium or chromium-headless-shell binary');
   browser ??= await launchChrome(process.env.CHROME_BIN);
   return browser;
@@ -40,42 +41,53 @@ test('cc still stores its theme choice under THEME_STORAGE_KEY', { skip }, async
   assert.deepEqual(keys, [THEME_STORAGE_KEY]);
 });
 
+// What cc's origin holds in localStorage, as an exact comparable value: every key and value, and the length.
+const SNAPSHOT = `JSON.stringify({ length: localStorage.length, items: Object.keys(localStorage).sort().map((k) => [k, localStorage[k]]) })`;
+const SENTINEL = 'smoke-sentinel'; // neither 'dark' nor 'light', so a write of either theme value to a key is visible
+
+// 'opposite': a real stored choice the shim must hide. 'unset': a stored value cc reads as "no choice", so any write
+// of a theme value (which would equal the live-switch target) shows up as a changed item.
 for (const theme of ['dark', 'light']) {
-  test(`embedded cc follows ?theme=${theme} against a stored ${opposite(theme)} choice and an OS ${opposite(theme)} preference`, { skip }, async () => {
-    const page = await chrome();
-    const key = json(THEME_STORAGE_KEY);
-    await page.navigate(`${cc}/`);
-    await page.evaluate(`localStorage.setItem(${key}, ${json(opposite(theme))})`);
-    await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: opposite(theme) }] });
-    const { identifier } = await page.send('Page.addScriptToEvaluateOnNewDocument', {
-      source: `window.__themeLog = [];
-        new MutationObserver(() => window.__themeLog.push(document.documentElement.classList.contains('dark')))
-          .observe(document, { subtree: true, attributes: true, attributeFilter: ['class'] });`,
+  for (const stored of ['opposite', 'unset']) {
+    const seeded = stored === 'opposite' ? opposite(theme) : SENTINEL;
+    test(`embedded cc follows ?theme=${theme} with stored choice ${seeded} and an OS ${opposite(theme)} preference, writing nothing`, { skip }, async () => {
+      const page = await chrome();
+      const key = json(THEME_STORAGE_KEY);
+      await page.navigate(`${cc}/`);
+      await page.evaluate(`localStorage.setItem(${key}, ${json(seeded)}); localStorage.setItem('smoke-other', 'kept')`);
+      const before = await page.evaluate(SNAPSHOT);
+      await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: opposite(theme) }] });
+      const { identifier } = await page.send('Page.addScriptToEvaluateOnNewDocument', {
+        source: `window.__themeLog = [];
+          new MutationObserver(() => window.__themeLog.push(document.documentElement.classList.contains('dark')))
+            .observe(document, { subtree: true, attributes: true, attributeFilter: ['class'] });`,
+      });
+      try {
+        await page.navigate(`${cc}/plugins/code-vscode/?theme=${theme}`);
+        await page.waitFor(`document.getElementById('root')?.childElementCount > 0`, 15_000);
+        await page.evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+
+        const isDark = () => page.evaluate(`document.documentElement.classList.contains('dark')`);
+        assert.equal(await isDark(), theme === 'dark', 'first paint follows the URL theme');
+        const log = await page.evaluate('window.__themeLog');
+        assert.ok(log.every((v) => v === (theme === 'dark')), `the html class never flipped to another theme while loading: ${json(log)}`);
+        assert.equal(await page.evaluate(SNAPSHOT), before, 'loading the embed writes nothing to localStorage');
+
+        const post = (t, origin) => page.evaluate(
+          `dispatchEvent(new MessageEvent('message', { data: { type: ${json(THEME_MESSAGE_TYPE)}, theme: ${json(t)} }, origin: ${json(origin)}, source: window }))`,
+        );
+        await post(opposite(theme), 'https://evil.example');
+        await page.evaluate('new Promise((r) => setTimeout(r, 200))');
+        assert.equal(await isDark(), theme === 'dark', 'a message from a foreign origin changes nothing');
+
+        await post(opposite(theme), 'vscode-webview://smoke');
+        await page.waitFor(`document.documentElement.classList.contains('dark') === ${opposite(theme) === 'dark'}`, 2000);
+        assert.equal(await isDark(), opposite(theme) === 'dark', 'the live switch reaches cc');
+        assert.equal(await page.evaluate(SNAPSHOT), before, 'the live switch writes nothing to localStorage');
+      } finally {
+        await page.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+        await page.send('Emulation.setEmulatedMedia', { features: [] });
+      }
     });
-    try {
-      await page.navigate(`${cc}/plugins/code-vscode/?theme=${theme}`);
-      await page.waitFor(`document.getElementById('root')?.childElementCount > 0`, 15_000);
-      await page.evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
-
-      const isDark = () => page.evaluate(`document.documentElement.classList.contains('dark')`);
-      assert.equal(await isDark(), theme === 'dark', 'first paint follows the URL theme');
-      const log = await page.evaluate('window.__themeLog');
-      assert.ok(log.every((v) => v === (theme === 'dark')), `the html class never flipped to another theme while loading: ${json(log)}`);
-      assert.equal(await page.evaluate(`localStorage[${key}]`), opposite(theme), 'the stored choice is not written (read as a property: getItem is the hidden path)');
-
-      const post = (t, origin) => page.evaluate(
-        `dispatchEvent(new MessageEvent('message', { data: { type: ${json(THEME_MESSAGE_TYPE)}, theme: ${json(t)} }, origin: ${json(origin)}, source: window }))`,
-      );
-      await post(opposite(theme), 'https://evil.example');
-      await page.evaluate('new Promise((r) => setTimeout(r, 200))');
-      assert.equal(await isDark(), theme === 'dark', 'a message from a foreign origin changes nothing');
-
-      await post(opposite(theme), 'vscode-webview://smoke');
-      await page.waitFor(`document.documentElement.classList.contains('dark') === ${opposite(theme) === 'dark'}`, 2000);
-      assert.equal(await isDark(), opposite(theme) === 'dark', 'the live switch reaches cc');
-    } finally {
-      await page.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
-      await page.send('Emulation.setEmulatedMedia', { features: [] });
-    }
-  });
+  }
 }

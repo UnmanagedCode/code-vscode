@@ -50,9 +50,9 @@ The same injection point carries the theme shim, ahead of cc's own pre-paint scr
 
 - Plain `node:test`, no dependencies; extension modules are CommonJS and imported through `createRequire`.
 - Injected fakes: a fake upstream `http.Server` for the plugin, a fake `fetch` and message events for `relayCore`, fake editor event emitters with `mock.timers` for `chipSync`, `tests/fakes/vscode.mjs` (`createFakeVscode`: panels with settable `visible`/`active`, scripted quick picks, a scripted relay behind `postMessage`, editor emitters, `window.visibleTextEditors`, per-panel `viewColumn`) for `tabs`, `view` and the wiring test; fake view and writer for `tab`; `media/webview.js` run in `node:vm`; `tests/extension-wiring.test.mjs` drives the real `activate()` (command → picker → panel → relay → chip); `tests/manifest.test.mjs` guards that the manifest's activation event, menu commands and contributed commands match the code.
-- `tests/real-cc.smoke.test.mjs` is skipped unless `RUN_REAL_CC=1` and `CC_URL` are set.
+- `tests/real-cc.smoke.test.mjs` is skipped unless `RUN_REAL_CC=1`; then a missing `CC_URL` fails.
 - `tests/embed-theme.test.mjs` runs the shim against a fake window; `tests/theme.test.mjs` pins the theme-kind mapping; `tests/fakes/vscode.mjs` has `ColorThemeKind`, `activeColorTheme` and `fireColorTheme`.
-- `tests/real-cc-theme.smoke.test.mjs` (same gate, plus `CHROME_BIN`; it fails, not skips, when that is unset) drives a headless Chromium through `tests/support/cdp.mjs` against a scratch cc: it probes cc's storage key, then checks first paint, no flip, no storage write, the live switch and the origin check. It posts a synthetic `MessageEvent` because a real `vscode-webview:` parent exists only inside VS Code.
+- `tests/real-cc-theme.smoke.test.mjs` (`RUN_REAL_CC=1`; a missing `CC_URL` or `CHROME_BIN` fails, not skips) drives a headless Chromium through `tests/support/cdp.mjs` against a scratch cc: it probes cc's storage key, then checks first paint, no flip, no change to any localStorage item at load or on the live switch, and the origin check. It posts a synthetic `MessageEvent` because a real `vscode-webview:` parent exists only inside VS Code.
 - VS Code itself is not automated; the end-to-end check is manual in desktop VS Code.
 
 ## Tab lifecycle

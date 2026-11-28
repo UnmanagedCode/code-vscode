@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const LAUNCH_TIMEOUT_MS = 10_000;
+const NAVIGATE_TIMEOUT_MS = 15_000;
 
 function devtoolsUrl(child) {
   return new Promise((resolve, reject) => {
@@ -53,7 +54,11 @@ export async function launchChrome(chromeBin) {
       calls.set(id, { resolve, reject });
       ws.send(JSON.stringify({ id, method, params }));
     });
-    const event = (method) => new Promise((resolve) => waiters.push({ method, resolve }));
+    const event = (method, ms) => new Promise((resolve, reject) => {
+      const waiter = { method, resolve: (params) => { clearTimeout(timer); resolve(params); } };
+      const timer = setTimeout(() => { waiters.splice(waiters.indexOf(waiter), 1); reject(new Error(`no ${method} within ${ms} ms`)); }, ms);
+      waiters.push(waiter);
+    });
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
     async function evaluate(expression) {
@@ -72,9 +77,10 @@ export async function launchChrome(chromeBin) {
       }
     }
     async function navigate(url) {
-      const loaded = event('Page.loadEventFired');
+      const loaded = event('Page.loadEventFired', NAVIGATE_TIMEOUT_MS);
+      loaded.catch(() => {}); // surfaced by the await below; no unhandled rejection if send() throws first
       await send('Page.navigate', { url });
-      await loaded;
+      await loaded.catch((e) => { throw new Error(`navigation to ${url} did not finish: ${e.message}`); });
     }
     await send('Page.enable');
     return { send, evaluate, waitFor, navigate, close: async () => { ws.close(); await close(); } };

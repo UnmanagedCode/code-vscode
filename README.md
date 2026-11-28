@@ -72,7 +72,7 @@ The id is `publisher.name` from `extension/package.json`. Reload the window.
 - Only the primary selection of a multi-cursor selection is chipped; no path mapping for a remote cc.
 - A never-prompted conductor whose cc tab is closed, or hidden behind another tab at window reload, is reaped by cc after 60 s.
 - A file chip carries the path only; the conductor reads the saved file where cc runs.
-- Embedded tabs take VS Code's theme by emulating `prefers-color-scheme` inside cc's page and hiding cc's stored choice from reads. This depends on cc's `web/src/app/theme.ts` and the `web/index.html` pre-paint script following `prefers-color-scheme` live when no choice is stored, and on the storage key `code-conductor:theme` (`THEME_STORAGE_KEY` in `plugin/embedTheme.mjs`). If cc changes either, embedded tabs follow the OS theme; `tests/real-cc-theme.smoke.test.mjs` fails on it.
+- Embedded tabs take VS Code's theme by emulating `prefers-color-scheme` inside cc's page and hiding cc's stored choice from reads. This depends on cc's `web/src/app/theme.ts` following `prefers-color-scheme` live when no choice is stored, and on the storage key `code-conductor:theme` (`THEME_STORAGE_KEY` in `plugin/embedTheme.mjs`). If cc changes either, embedded tabs follow the OS theme; `tests/real-cc-theme.smoke.test.mjs` fails on it. cc's `web/index.html` pre-paint script is not covered: the shim paints first, so it only matters for the first frame if the shim were absent.
 - A reload cc starts itself after a live theme switch can briefly show the theme the tab opened with.
 - Any VS Code webview can frame the plugin's pages; cc's API is open to whatever reaches its port regardless.
 
@@ -88,5 +88,5 @@ Run from the repo root; needs `make`, node and npm.
 | `make install` | `package`, then `code --install-extension` on that `.vsix`; fails with a message if `code` isn't on PATH |
 | `make clean` | removes the built `extension/code-vscode-*.vsix` files |
 
-- `RUN_REAL_CC=1 CC_URL=http://127.0.0.1:<port> CHROME_BIN=<chromium binary> npm test` — adds the smoke tests (`CHROME_BIN` is a Chromium or chromium-headless-shell binary; the theme smoke test fails without it) against a scratch cc (`npm run start:isolated` in a cc checkout) with the plugin enabled. Never point it at a cc you use.
+- `RUN_REAL_CC=1 CC_URL=http://127.0.0.1:<port> CHROME_BIN=<chromium binary> npm test` — adds the smoke tests (`CHROME_BIN` is a Chromium or chromium-headless-shell binary). With `RUN_REAL_CC=1` a missing `CC_URL` (both smoke tests) or `CHROME_BIN` (the theme one) fails instead of skipping. Runs against a scratch cc (`npm run start:isolated` in a cc checkout) with the plugin enabled. Never point it at a cc you use.
 - Internals: [docs/architecture.md](docs/architecture.md); contracts: [docs/protocol.md](docs/protocol.md).
