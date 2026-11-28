@@ -27,6 +27,8 @@ Details: [docs/features.md](docs/features.md).
 
 The manifest declares no `extensionKind`, so in a Dev Container window the extension runs inside the container. There `codeConductor.serverUrl` is resolved in the container, whose loopback is not the host's, and `asExternalUri` forwards a port nothing listens on. Pick one fix, best first.
 
+None of A–C has been exercised in a real Dev Container window.
+
 **A. Run the extension on the UI side** (VS Code desktop on the same machine as cc). Install the `.vsix` in the local VS Code, not in the container, and add to the user settings:
 
 ```json
@@ -46,12 +48,12 @@ The id is `publisher.name` from `extension/package.json`. Reload the window.
 **C. A forwarder inside the container.** Needs `socat` in the image. In `devcontainer.json`:
 
 ```json
-"postStartCommand": "socat TCP-LISTEN:8787,bind=127.0.0.1,fork,reuseaddr TCP:host.docker.internal:8787 &"
+"postStartCommand": "nohup sh -c 'socat TCP-LISTEN:8787,bind=127.0.0.1,fork,reuseaddr TCP:host.docker.internal:8787 &' >/tmp/socat-cc.log 2>&1"
 ```
 
-`postStartCommand` runs under `/bin/sh` in string form; it must background the listener or the lifecycle never completes. The default `serverUrl` then works.
+`postStartCommand` runs under `/bin/sh` in string form and must exit, or the container won't start. The listener is spawned from inside `nohup sh -c '…&'`, the form a VS Code Remote maintainer suggested when a plainly backgrounded last command did not survive; the dev-containers docs themselves give no pattern for background processes. The log is `/tmp/socat-cc.log`.
 
-- **Docker Desktop:** `host.docker.internal` resolves inside containers. Reaching a service bound to the host's loopback this way is not stated in Docker's docs; it is how cc's default `127.0.0.1` bind is expected to be reached.
+- **Docker Desktop:** `host.docker.internal` resolves inside containers. Docker's docs don't say whether it reaches a service bound only to the host's loopback, such as cc's default bind. If it doesn't, use the Linux Engine host-side forwarder below.
 - **Docker Engine on Linux:** also add `"runArgs": ["--add-host=host.docker.internal:host-gateway"]`. `host-gateway` resolves to the default bridge's address (`host-gateway-ip` in `dockerd`), and a loopback-bound cc does not listen there. Run a host-side forwarder from that address to cc, e.g. `socat TCP-LISTEN:8787,bind=<bridge address>,fork,reuseaddr TCP:127.0.0.1:8787`. It exposes cc's API to every container on that bridge.
 
 **Don't:**
