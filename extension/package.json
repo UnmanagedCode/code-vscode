@@ -12,6 +12,7 @@
   "categories": [
     "Other"
   ],
+  "icon": "media/cc-icon.png",
   "main": "./src/extension.js",
   "extensionKind": [
     "ui",
@@ -27,8 +28,8 @@
         "command": "codeConductor.open",
         "title": "cc: Open",
         "icon": {
-          "light": "media/icon-light.svg",
-          "dark": "media/icon-dark.svg"
+          "light": "media/cc-light.png",
+          "dark": "media/cc-dark.png"
         }
       }
     ],

@@ -10,6 +10,7 @@
   - New conductor: starts one with cc's own New conductor request and shows it in a tab. It stays unlisted until its first prompt and is removed by cc if nothing views it; the tab views it immediately.
 - With no cc tab open the picker runs on a new tab; cancelling or a failed list/start closes it again.
 - A tab's title is `cc: <label>`.
+- The tab, the editor-title button and the Extensions list show cc's icon, in its light- or dark-theme variant.
 - A tab shows VS Code's color theme and follows it live, in every open cc tab (hidden ones too), without a reload. Dark and high contrast dark show dark; light and high contrast light show light. VS Code's theme is the only theme input there: cc's stored choice and the OS preference are ignored in the tab, and nothing is written to cc's storage, so a regular browser's cc choice is untouched. The plugin URL opened without `?theme` behaves like plain cc.
 - A tab keeps its state while hidden behind another tab of its group (`retainContextWhenHidden`).
 - A window reload restores every tab (serializer) and each reconnects to its own session. The session is kept in the panel's webview state, not in `workspaceState`.
