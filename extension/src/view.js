@@ -92,7 +92,7 @@ function createTabView({ vscode, extensionUri, randomBytes, panel, getTheme }) {
   }
 
   panel.title = 'cc';
-  panel.iconPath = { light: vscode.Uri.joinPath(extensionUri, 'media', 'icon-light.svg'), dark: vscode.Uri.joinPath(extensionUri, 'media', 'icon-dark.svg') };
+  panel.iconPath = { light: vscode.Uri.joinPath(extensionUri, 'media', 'cc-light.png'), dark: vscode.Uri.joinPath(extensionUri, 'media', 'cc-dark.png') };
   panel.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(extensionUri, 'media')] };
   panel.webview.onDidReceiveMessage(onMessage);
   panel.onDidChangeViewState(() => emit('viewState', { active: panel.active, visible: panel.visible }));
