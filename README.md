@@ -14,7 +14,11 @@ Details: [docs/features.md](docs/features.md).
 ## Quick start
 
 1. **Plugin.** Put this repo in cc's projects root (`PROJECTS_ROOT`) as a project or clone. In cc: Settings → Plugins → Rescan → Enable `code-vscode`. Its backend starts lazily on the tab's first request.
-2. **Extension.** `make install` builds `extension/code-vscode-<version>.vsix` and installs it with the `code` CLI. Run it in a terminal on the machine running VS Code desktop, not in a Remote window's integrated terminal (its `code` installs on the remote). Without `code` on PATH, run `make package` and use Extensions → "Install from VSIX…".
+2. **Extension.**
+   - Build where node is (e.g. the dev container): `make package` → `extension/code-vscode-<version>.vsix`.
+   - Install from a host terminal: `make install`. Without node/npm on PATH it installs that existing `.vsix` (the checkout is shared) and never builds; if the `.vsix` is missing it says to run `make package`. With node/npm it builds first.
+   - Run `make install` in a terminal on the machine running VS Code desktop, not in a Remote window's integrated terminal (its `code` installs on the remote).
+   - Without `code` on PATH, use Extensions → "Install from VSIX…" on the built `.vsix`.
 3. Set `codeConductor.serverUrl` (default `http://127.0.0.1:8787`, cc's standard local URL) to cc as seen from the machine the extension runs on: the local machine by default, also in Remote windows (see "Remote windows").
 4. Run **cc: Open** (or click the editor-title button).
 
@@ -61,14 +65,14 @@ Not exercised in a real Remote window.
 
 ## Development
 
-Run from the repo root; needs `make`, node and npm.
+Run from the repo root; needs `make`, node and npm, except `make install` with a built `.vsix`, which needs only `make`, `sed` and `code`.
 
 | Target | Does |
 |---|---|
 | `make` | `test`, then `package` |
 | `make test` | `npm test`: every suite (`node:test`, no dependencies) |
 | `make package` | `npm ci` in `extension/` when its lockfile changed or deps are missing, then `npm run package` → `extension/code-vscode-<version>.vsix` |
-| `make install` | `package`, then `code --install-extension` on that `.vsix`; fails with a message if `code` isn't on PATH |
+| `make install` | with node/npm: `package`, then `code --install-extension` on that `.vsix`; without: installs the existing `.vsix`, failing with a message if it's missing. Fails with a message if `code` isn't on PATH |
 | `make clean` | removes the built `extension/code-vscode-*.vsix` files |
 
 - `RUN_REAL_CC=1 CC_URL=http://127.0.0.1:<port> CHROME_BIN=<chromium binary> npm test` — adds the smoke tests (`CHROME_BIN` is a Chromium or chromium-headless-shell binary). With `RUN_REAL_CC=1` a missing `CC_URL` (both smoke tests) or `CHROME_BIN` (the theme one) fails instead of skipping. Runs against a scratch cc (`npm run start:isolated` in a cc checkout) with the plugin enabled. Never point it at a cc you use.
