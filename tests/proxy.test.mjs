@@ -201,6 +201,33 @@ test('an upgrade with a refused Host is answered 421 and closed without contacti
   assert.equal(hits, 0);
 });
 
+test('the proxy\'s own answers (421 and 502, HTTP and upgrade) carry the framing policy and nosniff', async () => {
+  const probe = net.createServer();
+  const dead = await listen(probe);
+  await shut(probe);
+  const up = await fakeUpstream(echo);
+  const alive = await proxyTo(`http://127.0.0.1:${up.port}`);
+  const down = await proxyTo(`http://127.0.0.1:${dead}`);
+
+  const refused = await call(alive, { headers: { host: 'rebind.example' } });
+  const unreachable = await call(down, { headers: { host: `127.0.0.1:${down.port}` } });
+  assert.deepEqual([refused.status, unreachable.status], [421, 502]);
+  for (const res of [refused, unreachable]) {
+    assert.equal(res.headers['content-security-policy'], FRAME_ANCESTORS_POLICY);
+    assert.equal(res.headers['x-content-type-options'], 'nosniff');
+  }
+
+  const upgradeRefused = rawClient(alive.port, handshake('rebind.example'));
+  const upgradeDown = rawClient(down.port, handshake(`127.0.0.1:${down.port}`));
+  await Promise.all([upgradeRefused.closed(), upgradeDown.closed()]);
+  assert.match(upgradeRefused.text(), /^HTTP\/1\.1 421 /);
+  assert.match(upgradeDown.text(), /^HTTP\/1\.1 502 /);
+  for (const client of [upgradeRefused, upgradeDown]) {
+    assert.ok(client.text().includes(`content-security-policy: ${FRAME_ANCESTORS_POLICY}\r\n`), client.text());
+    assert.match(client.text(), /x-content-type-options: nosniff/i);
+  }
+});
+
 const tlsOptions = {
   key: readFileSync(new URL('./fixtures/tls/test-only-key.pem', import.meta.url)),
   cert: readFileSync(new URL('./fixtures/tls/test-only-cert.pem', import.meta.url)),
@@ -286,6 +313,22 @@ test('createProxies: one proxy per upstream origin, shared by every serverUrl pa
   // Whether the preferred port was ours to hold or already someone else's, it was the one tried: it is busy, so retries ran.
   assert.equal(waited, BIND_RETRIES);
   assert.notEqual(proxy.port, wanted);
+});
+
+test('createProxies binds exactly the key-derived port when it is free, and again after dispose and re-create', async () => {
+  const key = 'file:///workspace-storage/stable';
+  const origin = 'http://127.0.0.1:8787';
+  const wanted = preferredPortFor(key, origin);
+  const holder = net.createServer();
+  const free = await new Promise((resolve) => { holder.once('error', () => resolve(false)); holder.listen(wanted, '127.0.0.1', () => holder.close(() => resolve(true))); });
+  if (!free) return; // that port belongs to something else on this machine; the busy path is covered above
+  const first = createProxies({ portKey: key, sleep: noSleep, log: () => {} });
+  cleanups.push(() => first.dispose());
+  assert.equal((await first.for(`${origin}/base`)).port, wanted);
+  await first.dispose();
+  const second = createProxies({ portKey: key, sleep: noSleep, log: () => {} });
+  cleanups.push(() => second.dispose());
+  assert.equal((await second.for(origin)).port, wanted);
 });
 
 test('dispose closes the listener and every open connection, upgraded ones included', async () => {

@@ -27,12 +27,14 @@ Loopback reverse proxy to cc's origin (`serverUrl` minus its path; paths and que
 | Outgoing `Origin` | cc's origin only when the Origin's authority equals the incoming `Host`; any other value (foreign, other loopback port, `vscode-webview://…`, `null`) unchanged; absent stays absent. `Referer` untouched. |
 | `Content-Security-Policy` | Per header and per comma-separated policy: every `frame-ancestors` directive removed, policies left empty dropped, other directives untouched; then one policy `frame-ancestors 'self' vscode-webview: vscode-file:` is added (`FRAME_ANCESTOR_SOURCES`). `-Report-Only` untouched. |
 | `X-Frame-Options` | Dropped. |
-| `Location` | An absolute URL on cc's origin becomes path-absolute; relative and foreign URLs untouched. |
+| `Location` | An absolute URL on cc's origin becomes path-absolute; relative and foreign URLs untouched. A path starting with `//` (also via `/\`, `/..//`) stays absolute, never a scheme-relative URL to another host. |
 | Hop-by-hop | `connection`, `keep-alive`, `proxy-*`, `te`, `trailer`, `transfer-encoding`, `upgrade` (and names listed in `Connection`) stripped both ways, except `Upgrade`/`Connection` on a handshake. No `X-Forwarded-*` added. |
 | Upgrade answer | `101`: status line and rewritten headers relayed, bytes piped both ways, an error on either side closes both. Non-101: relayed (headers rewritten) and closed. |
+| Own answers | The proxy's 421 and 502 (HTTP and upgrade) carry `content-security-policy: frame-ancestors 'self' vscode-webview: vscode-file:` and `x-content-type-options: nosniff` too: every response has the framing policy. |
 | cc unreachable (incl. TLS failure) | `502` `text/plain` `cc is unreachable at <origin>: <error>`; seen through the relay as `RELAY_TIMEOUT`. |
 | Everything else | Status, `set-cookie` (each value), content headers and bodies unchanged. |
 
+- Why Host is rewritten: cc and its plugins then see what a browser opened at `serverUrl` would send. code-terminal refuses a Host naming its own backend port, and an HTTPS cc behind a name-routed reverse proxy needs its name. Why Origin only for the proxy's own authority: any other Origin must fail cc's and the plugins' Origin↔Host guards as it would against cc directly. Why 421: cc does not guard DNS rebinding on plain HTTP.
 - Port: preferred `49152 + sha256(<workspace storage URI>\n<cc origin>) mod 16384`, 10 retries 100 ms apart on `EADDRINUSE`, then any free port (one log line); no storage URI → any port.
 
 ## Relay messages (`plugin/relayCore.mjs`)

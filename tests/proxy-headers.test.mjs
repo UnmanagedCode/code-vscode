@@ -47,6 +47,14 @@ test('location: an absolute upstream URL becomes path-absolute; foreign, relativ
   assert.equal(resp({ location: '/rel?x=1' }).location, '/rel?x=1');
 });
 
+test('location: an upstream URL whose path starts with // (also via a backslash or ..//) is never made scheme-relative', () => {
+  for (const evil of [`${UP}//evil.example/x`, `${UP}/\\evil.example/x`, `${UP}/..//evil.example/x`]) {
+    const out = resp({ location: evil }).location;
+    assert.ok(!out.startsWith('//'), `${evil} → ${out}`);
+    assert.ok(out.startsWith(UP) || (out.startsWith('/') && !out.startsWith('//')), out);
+  }
+});
+
 test('hop-by-hop response headers are dropped, including those named by Connection; upgrade keeps Upgrade and Connection', () => {
   const raw = { connection: 'keep-alive, x-private', 'keep-alive': 'timeout=5', 'transfer-encoding': 'chunked', 'x-private': '1', 'x-keep': '2' };
   const h = resp(raw);

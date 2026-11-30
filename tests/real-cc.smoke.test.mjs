@@ -94,10 +94,12 @@ test('through the proxy: cc\'s /ws accepts the proxy\'s own Origin and refuses a
 });
 
 test('through the proxy: a response of another enabled plugin has the framing policy too (skipped when none is enabled)', { skip }, async (t) => {
-  const list = await (await fetch(`${via}/api/plugins`)).json().catch(() => null);
-  const other = (Array.isArray(list) ? list : list?.plugins ?? []).find((p) => p?.id && p.id !== 'code-vscode' && p.enabled);
+  const list = await (await fetch(`${via}/api/plugins`)).json();
+  assert.ok(Array.isArray(list.rows), 'cc\'s /api/plugins answers {rows, notices}');
+  const other = list.rows.find((p) => p?.id && p.id !== 'code-vscode' && p.enabled);
   if (!other) { t.skip('no second plugin enabled in the scratch cc'); return; }
   const res = await fetch(`${via}/plugins/${other.id}/`);
+  assert.equal(res.status, 200, `the other plugin's own page, not an error page`);
   assert.equal(res.headers.get('x-frame-options'), null);
   assert.ok((res.headers.get('content-security-policy') ?? '').includes(FRAME_ANCESTORS_POLICY));
 });

@@ -5,7 +5,7 @@ const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
 const { createHash } = require('node:crypto');
-const { hostAdmitted, upstreamRequestHeaders, clientResponseHeaders, serializeResponseHead } = require('./proxyHeaders');
+const { FRAME_ANCESTORS_POLICY, hostAdmitted, upstreamRequestHeaders, clientResponseHeaders, serializeResponseHead } = require('./proxyHeaders');
 
 const BIND_ADDRESS = '127.0.0.1';
 const PORT_MIN = 49152;
@@ -16,13 +16,14 @@ const BIND_RETRY_MS = 100;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// The proxy's own answers (421, 502) carry the framing policy like every other response.
 function plain(res, status, text) {
-  res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+  res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': FRAME_ANCESTORS_POLICY });
   res.end(text);
 }
 
 function rawResponse(status, text) {
-  return `HTTP/1.1 ${status} ${http.STATUS_CODES[status]}\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: ${Buffer.byteLength(text)}\r\nconnection: close\r\n\r\n${text}`;
+  return `HTTP/1.1 ${status} ${http.STATUS_CODES[status]}\r\ncontent-type: text/plain; charset=utf-8\r\nx-content-type-options: nosniff\r\ncontent-security-policy: ${FRAME_ANCESTORS_POLICY}\r\ncontent-length: ${Buffer.byteLength(text)}\r\nconnection: close\r\n\r\n${text}`;
 }
 
 function listen(server, port) {

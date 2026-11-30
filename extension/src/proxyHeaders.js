@@ -73,12 +73,14 @@ function stripFrameAncestors(policyList) {
 function relativeLocation(value, upstreamOrigin) {
   let url;
   try { url = new URL(value); } catch { return value; }
-  return url.origin === upstreamOrigin ? `${url.pathname}${url.search}${url.hash}` : value;
+  if (url.origin !== upstreamOrigin) return value;
+  // A path starting with `//` (also from `/\` or `/..//`) would read as a scheme-relative URL to another host: leave it absolute.
+  return url.pathname.startsWith('//') ? value : `${url.pathname}${url.search}${url.hash}`;
 }
 
 /**
  * The response headers sent to the client, as `{name: value | [values]}`: `X-Frame-Options` dropped, every `frame-ancestors`
- * removed from the CSP headers and one policy of ours added, an absolute `Location` on the upstream origin made path-absolute.
+ * removed from the CSP headers and one policy of ours added, an absolute `Location` on the upstream origin made path-absolute (never into a `//…` URL).
  * Hop-by-hop headers are dropped, except `Upgrade`/`Connection` with `upgrade`.
  */
 function clientResponseHeaders(rawHeaders, upstreamOrigin, { upgrade = false } = {}) {
