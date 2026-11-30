@@ -78,4 +78,5 @@ Run from the repo root; needs `make`, node and npm, except `make install` with a
 | `make clean` | removes the built `extension/code-vscode-*.vsix` files |
 
 - `RUN_REAL_CC=1 CC_URL=http://127.0.0.1:<port> CHROME_BIN=<chromium binary> npm test` — adds the smoke tests (`CHROME_BIN` is a Chromium or chromium-headless-shell binary). With `RUN_REAL_CC=1` a missing `CC_URL` (both smoke tests) or `CHROME_BIN` (the theme one) fails instead of skipping. Runs against a scratch cc (`npm run start:isolated` in a cc checkout) with the plugin enabled. Never point it at a cc you use.
+- `CHROME_BIN=<chromium binary> npm test` alone also runs the webview layout test (it needs no cc).
 - Internals: [docs/architecture.md](docs/architecture.md); contracts: [docs/protocol.md](docs/protocol.md).

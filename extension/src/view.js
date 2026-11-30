@@ -26,10 +26,11 @@ function renderHtml({ nonce, cspSource, scriptUri, ccOrigin = null, relayUrl = n
     ? `<iframe id="cc"${ccSrc} title="cc"></iframe><iframe id="relay" src="${escapeHtml(relayUrl)}" title="relay" hidden></iframe>`
     : '';
   const notice = message === null ? '' : `<main><p>${escapeHtml(message)}</p><button id="connect">Connect</button></main>`;
+  // The frames are display:block: an inline 100%-tall iframe leaves a baseline gap that makes the document scroll.
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
-<style>html,body{height:100%;margin:0;padding:0}iframe{border:0;width:100%;height:100%}iframe[hidden]{display:none}main{padding:12px}</style>
+<style>html,body{height:100%;margin:0;padding:0}iframe{display:block;border:0;width:100%;height:100%}iframe[hidden]{display:none}main{padding:12px}</style>
 </head><body data-cc-origin="${escapeHtml(ccOrigin ?? '')}" data-session-id="${escapeHtml(sessionId ?? '')}" data-theme="${escapeHtml(theme ?? '')}">${notice}${frames}<script nonce="${nonce}" src="${escapeHtml(scriptUri)}"></script></body></html>`;
 }
 
