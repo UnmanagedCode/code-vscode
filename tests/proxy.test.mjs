@@ -315,13 +315,19 @@ test('createProxies: one proxy per upstream origin, shared by every serverUrl pa
   assert.notEqual(proxy.port, wanted);
 });
 
-test('createProxies binds exactly the key-derived port when it is free, and again after dispose and re-create', async () => {
-  const key = 'file:///workspace-storage/stable';
+test('createProxies binds exactly the key-derived port when it is free, and again after dispose and re-create', async (t) => {
   const origin = 'http://127.0.0.1:8787';
-  const wanted = preferredPortFor(key, origin);
-  const holder = net.createServer();
-  const free = await new Promise((resolve) => { holder.once('error', () => resolve(false)); holder.listen(wanted, '127.0.0.1', () => holder.close(() => resolve(true))); });
-  if (!free) return; // that port belongs to something else on this machine; the busy path is covered above
+  // The derived port depends on the key: take the first of a few keys whose port is free on this machine.
+  let key = null;
+  let wanted = null;
+  for (let i = 0; i < 8 && key === null; i += 1) {
+    const candidate = `file:///workspace-storage/stable-${i}`;
+    const port = preferredPortFor(candidate, origin);
+    const probe = net.createServer();
+    const free = await new Promise((resolve) => { probe.once('error', () => resolve(false)); probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true))); });
+    if (free) { key = candidate; wanted = port; }
+  }
+  if (key === null) { t.skip('every candidate key\'s derived port is in use on this machine'); return; }
   const first = createProxies({ portKey: key, sleep: noSleep, log: () => {} });
   cleanups.push(() => first.dispose());
   assert.equal((await first.for(`${origin}/base`)).port, wanted);
