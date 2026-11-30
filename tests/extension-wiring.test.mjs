@@ -1,4 +1,5 @@
 import { test, mock, beforeEach, afterEach } from 'node:test';
+import net from 'node:net';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createFakeVscode, settle } from './fakes/vscode.mjs';
@@ -10,12 +11,19 @@ const { SELECTION_DEBOUNCE_MS } = require('../extension/src/chipSync.js');
 // Real extension.js, tabs, tab, view, chipSync, chipWriter, picker, endpoints; only `vscode` is fake.
 const live = [{ sessionId: 's1', displayLabel: 'Refactor auth', status: 'idle' }, { sessionId: 's2', displayLabel: 'Fix build', status: 'busy' }];
 
+// Every activation starts a real loopback proxy on first use; each test's subscriptions are disposed so none outlives it.
+const contexts = [];
 beforeEach(() => mock.timers.enable({ apis: ['setTimeout'] }));
-afterEach(() => mock.timers.reset());
+afterEach(async () => {
+  mock.timers.reset();
+  for (const context of contexts.splice(0)) context.subscriptions.forEach((s) => s.dispose());
+  await new Promise((resolve) => setImmediate(resolve));
+});
 
 function boot({ extensionKind } = {}) {
   const fake = createFakeVscode({ conductors: live });
   const context = { extension: { extensionKind: extensionKind ?? fake.vscode.ExtensionKind.UI }, extensionUri: 'ext', subscriptions: [], workspaceState: { get: () => undefined, update: async () => {} } };
+  contexts.push(context);
   activate(context, fake.vscode);
   const open = () => fake.commands.get('codeConductor.open')();
   const pickSid = (sid) => (items) => items.find((i) => i.sessionId === sid);
@@ -46,16 +54,34 @@ test('cc: Open → picker → panel: lists through a new tab\'s relay, binds it 
   assert.equal(t.fake.panels[0].revealed, 1);
 });
 
-test('activate passes the running side to endpoints: only a Workspace-side extension forwards the setting through asExternalUri', async () => {
+const connects = (port) => new Promise((resolve) => { const sock = net.connect(port, '127.0.0.1'); sock.on('connect', () => { sock.destroy(); resolve(true); }); sock.on('error', () => resolve(false)); });
+
+test('the tab loads cc through the extension\'s loopback proxy on both sides; only the Workspace side calls asExternalUri, on the proxy URL; disposing the subscriptions closes the proxy', async () => {
   for (const side of ['UI', 'Workspace']) {
     const fake = createFakeVscode({ conductors: live, serverUrl: 'http://127.0.0.1:8787' });
-    fake.vscode.env.asExternalUri = async (u) => { fake.externalCalls.push(u); return { toString: () => 'http://127.0.0.1:5555' }; };
-    activate({ extension: { extensionKind: fake.vscode.ExtensionKind[side] }, extensionUri: 'ext', subscriptions: [], workspaceState: { get: () => undefined, update: async () => {} } }, fake.vscode);
+    fake.vscode.env.asExternalUri = async (u) => { fake.externalCalls.push(u); return { toString: () => 'http://tunnel.invalid:5555' }; };
+    const context = { extension: { extensionKind: fake.vscode.ExtensionKind[side] }, extensionUri: 'ext', subscriptions: [], workspaceState: { get: () => undefined, update: async () => {} } };
+    contexts.push(context);
+    activate(context, fake.vscode);
     fake.pickScript.push((items) => items.find((i) => i.sessionId === 's1'));
     await fake.commands.get('codeConductor.open')();
     const show = fake.panels[0].webview.posted.find((m) => m.type === 'showDocument');
-    assert.equal(fake.externalCalls.length > 0, side === 'Workspace', side);
-    assert.ok(show.url.startsWith(side === 'UI' ? 'http://127.0.0.1:8787/' : 'http://127.0.0.1:5555/'), `${side}: ${show.url}`);
+    if (side === 'UI') {
+      assert.deepEqual(fake.externalCalls, []);
+      const proxyUrl = new URL(show.url);
+      assert.equal(proxyUrl.hostname, '127.0.0.1');
+      assert.notEqual(proxyUrl.port, '8787');
+      assert.match(show.url, /\/plugins\/code-vscode\/\?focus=s1/);
+      assert.equal(await connects(Number(proxyUrl.port)), true);
+      context.subscriptions.forEach((s) => s.dispose());
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(await connects(Number(proxyUrl.port)), false);
+    } else {
+      assert.ok(fake.externalCalls.length > 0);
+      for (const called of fake.externalCalls) assert.match(called, /^http:\/\/127\.0\.0\.1:\d+$/);
+      assert.ok(!fake.externalCalls.includes('http://127.0.0.1:8787'));
+      assert.ok(show.url.startsWith('http://tunnel.invalid:5555/'), show.url);
+    }
   }
 });
 

@@ -1,0 +1,9 @@
+TEST-ONLY TLS material. Not a secret, not trusted anywhere.
+
+test-only-cert.pem / test-only-key.pem: a self-signed certificate for `localhost` / 127.0.0.1 and its private key,
+generated once with openssl. tests/proxy.test.mjs serves a fake HTTPS upstream with them and passes the certificate
+to the proxy as its only trusted CA. Nothing outside tests/ reads these files and they are not shipped in the .vsix.
+Do not use them for anything else; regenerate with:
+
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout test-only-key.pem -out test-only-cert.pem \
+    -days 36500 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"

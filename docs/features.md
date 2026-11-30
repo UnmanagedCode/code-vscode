@@ -10,6 +10,7 @@
   - New conductor: starts one with cc's own New conductor request and shows it in a tab. It stays unlisted until its first prompt and is removed by cc if nothing views it; the tab views it immediately.
 - With no cc tab open the picker runs on a new tab; cancelling or a failed list/start closes it again.
 - A tab's title is `cc: <label>`.
+- Plugin links inside the embedded cc (`#plugin/<id>/…`, e.g. a code-editor file link) open the plugin view inside the tab: the tab loads cc through the extension's loopback proxy, which lets cc's own plugin frames render. cc's browser storage in a tab belongs to the proxy origin (see README known limitations).
 - The tab, the editor-title button and the Extensions list show cc's icon, in its light- or dark-theme variant.
 - A tab shows VS Code's color theme and follows it live, in every open cc tab (hidden ones too), without a reload. Dark and high contrast dark show dark; light and high contrast light show light. VS Code's theme is the only theme input there: cc's stored choice and the OS preference are ignored in the tab, and nothing is written to cc's storage, so a regular browser's cc choice is untouched. The plugin URL opened without `?theme` behaves like plain cc.
 - A tab keeps its state while hidden behind another tab of its group (`retainContextWhenHidden`).
@@ -22,14 +23,14 @@
 | Item | Behavior |
 |---|---|
 | `codeConductor.open` (cc: Open) | The picker above. Also the editor-title button and the status bar click. One picker at a time. |
-| `codeConductor.serverUrl` | cc as seen from the side the extension runs on: the local machine by default, the remote with the `remote.extensionKind` opt-out (see Where the extension runs), where a loopback URL is forwarded via `asExternalUri`. Default `http://127.0.0.1:8787`. |
+| `codeConductor.serverUrl` | cc as seen from the side the extension runs on, resolved by the extension's proxy: the local machine by default, the remote with the `remote.extensionKind` opt-out (see Where the extension runs). The tab itself loads the proxy (`http://127.0.0.1:<port>`) and, on the workspace side, reaches it via `asExternalUri`. Default `http://127.0.0.1:8787`. |
 
-- If the relay does not report ready within 15 s an error names the URL and the likely causes (cc unreachable, plugin not enabled → 404, mixed content, login gate); the tab shows a Connect page and keeps its session in its state for a reload.
+- If the relay does not report ready within 15 s an error names the URL and the likely causes (cc unreachable from the proxy, plugin not enabled → 404, login gate); the tab shows a Connect page and keeps its session in its state for a reload.
 
 ## Where the extension runs
 
 - The manifest's `extensionKind` is `["ui", "workspace"]`: installed locally, it runs on the local side, also in a Remote window; installed only on the remote, it runs there.
-- On the local side `serverUrl` is used as written. On the workspace side a loopback URL is forwarded with `asExternalUri`.
+- The proxy runs where the extension runs and resolves `serverUrl` there. On the workspace side the webview reaches the proxy with `asExternalUri`.
 - Opt-out to the workspace side: user setting `remote.extensionKind` → `{"code-conductor.code-vscode": ["workspace"]}`, with the extension also installed on the remote.
 - Remote-SSH or Codespaces with cc on the remote: opt out, or forward port 8787 (Ports view or `ssh -L`). Steps: README "Remote windows".
 

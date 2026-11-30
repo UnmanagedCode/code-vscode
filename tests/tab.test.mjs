@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { createFakeProxies } from './fakes/proxies.mjs';
 const require = createRequire(import.meta.url);
 const { createTab, RELAY_READY_TIMEOUT_MS } = require('../extension/src/tab.js');
 const { endpoints } = require('../extension/src/endpoints.js');
@@ -17,6 +18,7 @@ function setup({ theme: initialTheme = 'dark', serverUrl = 'http://127.0.0.1:878
     Uri: { parse: (s) => s },
     ExtensionKind: { UI: 1, Workspace: 2 },
   };
+  const proxies = createFakeProxies();
   const current = { theme: initialTheme };
   let disposed = false;
   const view = {
@@ -32,7 +34,7 @@ function setup({ theme: initialTheme = 'dark', serverUrl = 'http://127.0.0.1:878
   const writer = { enable: () => log.writer.push('enable'), disable: () => log.writer.push('disable'), dispose: () => log.writer.push('dispose') };
   const tab = createTab({
     vscode, view, writer,
-    endpoints: () => endpoints({ vscode, getServerUrl: () => serverUrl, getTheme: () => current.theme, extensionKind: vscode.ExtensionKind.Workspace }),
+    endpoints: () => endpoints({ vscode, getServerUrl: () => serverUrl, getTheme: () => current.theme, extensionKind: vscode.ExtensionKind.Workspace, proxies }),
     onState: () => { log.states += 1; },
     onUnbound: (t, sid) => log.unbound.push(sid),
     pushTo: () => { log.pushes += 1; },
@@ -81,17 +83,19 @@ test('a relay that never reports ready gives RELAY_TIMEOUT naming the URL', asyn
   const [kind, text] = t.log.messages[0];
   assert.equal(kind, 'error');
   assert.ok(text.includes('http://10.0.0.5:8787'));
+  assert.match(text, /proxy/);
+  assert.doesNotMatch(text, /mixed content/);
   assert.deepEqual([t.tab.state.kind, t.tab.state.code], ['error', 'RELAY_TIMEOUT']);
   assert.ok(t.log.view.some((v) => v[0] === 'whenReady' && v[1] === RELAY_READY_TIMEOUT_MS));
   assert.equal(t.log.pushes, 0);
 });
 
-test('relay URLs join onto the external URL, with and without a base path', async () => {
+test('relay URLs are the external origin plus the setting\'s base path, with and without one', async () => {
   const root = setup({ external: 'http://127.0.0.1:50001' });
   await root.tab.start('s1');
   const l = root.log.view.find((v) => v[0] === 'load')[1];
   assert.deepEqual([l.ccOrigin, l.relayUrl], ['http://127.0.0.1:50001', 'http://127.0.0.1:50001/plugins/code-vscode/relay']);
-  const based = setup({ external: 'https://host.example/cc' });
+  const based = setup({ serverUrl: 'http://127.0.0.1:8787/cc', external: 'https://host.example/ignored' });
   await based.tab.start('s1');
   const b = based.log.view.find((v) => v[0] === 'load')[1];
   assert.deepEqual([b.ccOrigin, b.relayUrl, b.documentUrl], ['https://host.example', 'https://host.example/cc/plugins/code-vscode/relay', 'https://host.example/cc/plugins/code-vscode/?focus=s1&theme=dark']);

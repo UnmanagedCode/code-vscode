@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createFakeVscode, settle } from './fakes/vscode.mjs';
+import { createFakeProxies } from './fakes/proxies.mjs';
 const require = createRequire(import.meta.url);
 const { createTabs } = require('../extension/src/tabs.js');
 const { SESSION_KEY, takeLegacySessionId } = require('../extension/src/migrations.js');
@@ -17,7 +18,7 @@ function setup({ conductors = live, stored, current = null, relay, serverUrl } =
   const source = { current, shown: null, columns: [], refresh: () => source.current, latestShown: (c) => { source.columns.push(c); return source.shown; } };
   const tabs = createTabs({
     vscode: fake.vscode, extensionUri: 'ext', randomBytes: () => ({ toString: () => 'n' }),
-    getServerUrl: () => fake.config.serverUrl, source, extensionKind: fake.vscode.ExtensionKind.Workspace,
+    getServerUrl: () => fake.config.serverUrl, proxies: createFakeProxies(), source, extensionKind: fake.vscode.ExtensionKind.Workspace,
     takeLegacySessionId: () => takeLegacySessionId(workspaceState),
   });
   const pickLabel = (label) => (items) => items.find((i) => i.label === label);

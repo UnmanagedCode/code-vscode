@@ -62,8 +62,8 @@ function createTab({ vscode, view, writer, endpoints, onState, onUnbound, pushTo
       // A tab closed mid-connect is the user's doing, not an unreachable cc.
       if (view.isDisposed()) return false;
       fail('RELAY_TIMEOUT', 'cc is not reachable from the tab.', () => vscode.window.showErrorMessage(
-        `cc: the cc tab could not reach ${ep.serverUrl}. Check that cc is running there, that the code-vscode plugin is enabled in cc (Settings → Plugins; a disabled plugin answers 404), `
-        + 'that the URL is not plain http on a non-loopback address (blocked as mixed content), and that it needs no login.',
+        `cc: the cc tab could not reach ${ep.serverUrl} through the extension's proxy. Check that cc is running there, that the code-vscode plugin is enabled in cc (Settings → Plugins; a disabled plugin answers 404), `
+        + 'and that it needs no login.',
       ));
       return false;
     }

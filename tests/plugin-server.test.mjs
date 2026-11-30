@@ -2,7 +2,6 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createServer } from '../plugin/server.mjs';
-import { FRAME_ANCESTOR_SOURCES } from '../plugin/embed.mjs';
 
 const CC_HTML = '<!doctype html><html><head><meta charset="utf-8"><title>cc</title></head><body>cc</body></html>';
 
@@ -27,8 +26,6 @@ const okUpstream = (csp = "frame-ancestors 'self'") => (_req, res) => {
   res.end(CC_HTML);
 };
 
-const directives = (csp) => csp.split(';').map((d) => d.trim());
-
 test('the document carries <base href="/"> as the first child of <head>, also with a ?focus query', async () => {
   upstreamBehavior = okUpstream();
   for (const path of ['/', '/?focus=abc', '/index.html']) {
@@ -52,21 +49,17 @@ test('a hostile prefix never reaches the HTML', async () => {
   assert.doesNotMatch(html, /<script>x/);
 });
 
-test('frame-ancestors is exactly cc self plus the VS Code sources; other upstream directives survive; no X-Frame-Options', async () => {
-  upstreamBehavior = okUpstream("default-src 'self'; frame-ancestors 'self'; img-src data:");
+test('the document passes cc\'s CSP through unchanged, frame-ancestors included, and adds no X-Frame-Options', async () => {
+  const csp = "default-src 'self'; frame-ancestors 'self'; img-src data:";
+  upstreamBehavior = okUpstream(csp);
   const res = await fetch(base + '/');
-  const ds = directives(res.headers.get('content-security-policy'));
-  const fa = ds.filter((d) => d.startsWith('frame-ancestors'));
-  assert.deepEqual(fa, [`frame-ancestors ${FRAME_ANCESTOR_SOURCES.join(' ')}`]);
-  assert.ok(ds.includes("default-src 'self'") && ds.includes('img-src data:'));
+  assert.equal(res.headers.get('content-security-policy'), csp);
   assert.equal(res.headers.get('x-frame-options'), null);
 });
 
-test('an upstream CSP without frame-ancestors gets the directive appended', async () => {
-  upstreamBehavior = okUpstream("default-src 'self'");
-  const ds = directives((await fetch(base + '/')).headers.get('content-security-policy'));
-  assert.ok(ds.includes("default-src 'self'"));
-  assert.ok(ds.includes(`frame-ancestors ${FRAME_ANCESTOR_SOURCES.join(' ')}`));
+test('an upstream without a CSP gets none added by the plugin', async () => {
+  upstreamBehavior = (_req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(CC_HTML); };
+  assert.equal((await fetch(base + '/')).headers.get('content-security-policy'), null);
 });
 
 test('the document is never sniffed or cached', async () => {
@@ -101,14 +94,14 @@ test('an unreachable upstream gives 502', async () => {
   } finally { await close(orphan); }
 });
 
-test('/relay is framable by VS Code, locked to its own scripts and origin, and names cc\'s root', async () => {
+test('/relay is framable only by cc itself, locked to its own scripts and origin, and names cc\'s root', async () => {
   const res = await fetch(base + '/relay', { headers: { 'x-forwarded-prefix': '/cc/plugins/code-vscode' } });
   assert.equal(res.status, 200);
   const csp = res.headers.get('content-security-policy');
   assert.match(csp, /default-src 'none'/);
   assert.match(csp, /script-src 'self'/);
   assert.match(csp, /connect-src 'self'/);
-  assert.match(csp, new RegExp(`frame-ancestors ${FRAME_ANCESTOR_SOURCES.join(' ')}$`));
+  assert.match(csp, /frame-ancestors 'self'$/);
   const html = await res.text();
   assert.match(html, /data-cc-root="\/cc"/);
   assert.doesNotMatch(html, /<base/i);

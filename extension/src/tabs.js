@@ -24,11 +24,12 @@ const STATUS_TEXT = {
  *   extensionUri, randomBytes(n)
  *   getServerUrl() — the codeConductor.serverUrl setting
  *   extensionKind — vscode.ExtensionKind of the side this extension runs on; passed to endpoints
+ *   proxies — the loopback proxies (proxy.js createProxies); passed to endpoints
  *   vscode.window.onDidChangeActiveColorTheme — every tab, hidden or not, is told the new theme
  *   source — chipSync's refresh() and latestShown(column)
  *   takeLegacySessionId() — migrations: the session of the pre-upgrade single tab, once
  */
-function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extensionKind, source, takeLegacySessionId }) {
+function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extensionKind, proxies, source, takeLegacySessionId }) {
   const getTheme = () => currentTheme(vscode);
   const bar = vscode.window.createStatusBarItem();
   bar.command = 'codeConductor.open';
@@ -68,7 +69,7 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
     });
     tab = createTab({
       vscode, view, writer,
-      endpoints: () => endpoints({ vscode, getServerUrl, getTheme, extensionKind }),
+      endpoints: () => endpoints({ vscode, getServerUrl, getTheme, extensionKind, proxies }),
       onState: refreshBar,
       onUnbound: (t, sid) => { if (bySid.get(sid) === t) bySid.delete(sid); },
       pushTo,
