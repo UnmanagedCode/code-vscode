@@ -71,6 +71,7 @@ The same injection point carries the theme shim, ahead of cc's own pre-paint scr
 - `tests/embed-theme.test.mjs` runs the shim against a fake window; `tests/theme.test.mjs` pins the theme-kind mapping; `tests/fakes/vscode.mjs` has `ColorThemeKind`, `activeColorTheme` and `fireColorTheme`.
 - `tests/real-cc-theme.smoke.test.mjs` (`RUN_REAL_CC=1`; a missing `CC_URL` or `CHROME_BIN` fails, not skips) drives a headless Chromium through `tests/support/cdp.mjs` against a scratch cc: it probes cc's storage key, then checks first paint, no flip, no change to any localStorage item at load or on the live switch, and the origin check. It posts a synthetic `MessageEvent` because a real `vscode-webview:` parent exists only inside VS Code.
 - `tests/makefile.test.mjs` runs the real `Makefile` (`make -f <repo>/Makefile -C <tmp>`) on a temp fixture holding a copy of `extension/package.json`, with a PATH of only `sed` plus stub `code`/`node`/`npm` scripts that log their argv; it pins the sed-read `.vsix` name against `JSON.parse`, the node-free install path, and that with node/npm `install` still builds first.
+- `tests/webview-layout.browser.test.mjs` (needs no cc; skipped without `CHROME_BIN`, but with `RUN_REAL_CC=1` a missing `CHROME_BIN` fails) renders the real `renderHtml` document in headless Chromium with VS Code's default webview styles and a stub cc frame, and asserts neither document overflows and the cc frame fills the tab across a size sweep.
 - VS Code itself is not automated; the end-to-end check is manual in desktop VS Code.
 
 ## Tab lifecycle
