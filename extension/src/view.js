@@ -10,7 +10,9 @@ const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', 
 /**
  * The webview document. `ccOrigin` + `relayUrl` embed the hidden relay frame; `documentUrl` also embeds cc;
  * `message` shows text with a Connect button. `sessionId` is persisted by webview.js as the panel's state so a restored
- * tab knows its session. `theme` ('dark' | 'light') is what webview.js tells the cc frame. Scripts need `nonce`; frames are limited to `ccOrigin`.
+ * tab knows its session. `theme` ('dark' | 'light') is what webview.js tells the cc frame. Scripts need `nonce`; frames are limited to `ccOrigin`,
+ * the origin of the extension's loopback proxy to cc: the only origin the webview itself frames (the plugin views nested in cc's
+ * document are framed by cc's own page and governed by the proxy's frame-ancestors).
  */
 function renderHtml({ nonce, cspSource, scriptUri, ccOrigin = null, relayUrl = null, documentUrl = null, message = null, sessionId = null, theme = null }) {
   const csp = [

@@ -11,10 +11,31 @@
 | other | 404; non-GET 405. |
 
 - `ccRoot`: `X-Forwarded-Prefix` (set by cc's plugin proxy) minus the trailing `/plugins/code-vscode`; empty at the root, `/cc` under `CC_BASE_PATH=/cc`. Values that are not plain paths are treated as empty.
-- Document headers: `content-security-policy` is cc's own with its `frame-ancestors` directive replaced by `frame-ancestors 'self' vscode-webview: vscode-file:` (`FRAME_ANCESTOR_SOURCES` in `plugin/embed.mjs`; appended when cc sent none; other directives kept); no `x-frame-options`; `x-content-type-options: nosniff`; `cache-control: no-store`.
+- Document headers: `content-security-policy` is cc's own, unchanged (none if cc sent none); `x-content-type-options: nosniff`; `cache-control: no-store`. Framing widening happens in the extension's proxy (below), not here.
 - Theme shim: with `?theme=dark|light` it makes `matchMedia('(prefers-color-scheme: dark)')` report that theme (other queries untouched), makes `localStorage.getItem('code-conductor:theme')` return `null` (never writes), sets `.dark` on `<html>`, and fires `change` on the emulated query when it gets the message below. Any other `theme` value (or none) leaves the page unpatched.
-- Relay headers: `default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors <same sources>`, `nosniff`, `no-store`.
+- Relay headers: `default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'`, `nosniff`, `no-store`.
 - The manifest declares a backend and no `frontend`, so cc's app switcher has no entry for it; cc's proxy still serves the routes for any enabled plugin with a backend.
+
+## Proxy (`extension/src/proxy.js`, `proxyHeaders.js`)
+
+Loopback reverse proxy to cc's origin (`serverUrl` minus its path; paths and queries are forwarded verbatim). Bound to `127.0.0.1`; HTTP, HTTPS upstreams (default CA validation, SNI) and WebSocket upgrades; bodies and responses are streamed, no response timeouts.
+
+| Rule | Behavior |
+|---|---|
+| Incoming `Host` | Loopback names (`127.0.0.1`, `localhost`, `[::1]`, any port) or an authority passed to `admit()` (the `asExternalUri` authority, workspace side). Else `421` `text/plain` `code-vscode proxy: Host <h> not admitted`, cc not contacted; an upgrade gets the same answer, then the socket closes. |
+| Outgoing `Host` | Always cc's authority from `serverUrl`. |
+| Outgoing `Origin` | cc's origin only when the Origin's authority equals the incoming `Host`; any other value (foreign, other loopback port, `vscode-webview://…`, `null`) unchanged; absent stays absent. `Referer` untouched. |
+| `Content-Security-Policy` | Per header and per comma-separated policy: every `frame-ancestors` directive removed, policies left empty dropped, other directives untouched; then one policy `frame-ancestors 'self' vscode-webview: vscode-file:` is added (`FRAME_ANCESTOR_SOURCES`). `-Report-Only` untouched. |
+| `X-Frame-Options` | Dropped. |
+| `Location` | An absolute URL on cc's origin becomes path-absolute; relative and foreign URLs untouched. A path starting with `//` (also via `/\`, `/..//`) stays absolute, never a scheme-relative URL to another host. |
+| Hop-by-hop | `connection`, `keep-alive`, `proxy-*`, `te`, `trailer`, `transfer-encoding`, `upgrade` (and names listed in `Connection`) stripped both ways, except `Upgrade`/`Connection` on a handshake. No `X-Forwarded-*` added. |
+| Upgrade answer | `101`: status line and rewritten headers relayed, bytes piped both ways, an error on either side closes both. Non-101: relayed (headers rewritten) and closed. |
+| Own answers | The proxy's 421 and 502 (HTTP and upgrade) carry `content-security-policy: frame-ancestors 'self' vscode-webview: vscode-file:` and `x-content-type-options: nosniff` too: every response has the framing policy. |
+| cc unreachable (incl. TLS failure) | `502` `text/plain` `cc is unreachable at <origin>: <error>`; seen through the relay as `RELAY_TIMEOUT`. |
+| Everything else | Status, `set-cookie` (each value), content headers and bodies unchanged. |
+
+- Why Host is rewritten: cc and its plugins then see what a browser opened at `serverUrl` would send. code-terminal refuses a Host naming its own backend port, and an HTTPS cc behind a name-routed reverse proxy needs its name. Why Origin only for the proxy's own authority: any other Origin must fail cc's and the plugins' Origin↔Host guards as it would against cc directly. Why 421: cc does not guard DNS rebinding on plain HTTP.
+- Port: preferred `49152 + sha256(<workspace storage URI>\n<cc origin>) mod 16384`, 10 retries 100 ms apart on `EADDRINUSE`, then any free port (one log line); no storage URI → any port.
 
 ## Relay messages (`plugin/relayCore.mjs`)
 
@@ -47,13 +68,13 @@ Request `{reqId, op, ...args}`; response `{type: 'result', reqId, ok: true, valu
 | Direction | Message |
 |---|---|
 | extension → webview | `{type: 'theme', theme: 'dark'\|'light'}` (VS Code's theme changed; other values ignored); `{type: 'relayRequest', msg: {reqId, op, ...}}`; `{type: 'showDocument', url, sessionId}` (applied only for cc's origin; `sessionId` becomes the panel's webview state) |
-| webview → extension | `{type: 'relayReady'}`; `{type: 'relayResult', msg}` (only from the relay frame with cc's origin); `{type: 'connect'}` (Connect button; runs the picker for that tab) |
+| webview → extension | `{type: 'relayReady'}`; `{type: 'relayResult', msg}` (only from the relay frame with the proxy's origin); `{type: 'connect'}` (Connect button; runs the picker for that tab) |
 
 - Theme: the webview body carries `data-theme` (the theme at render); the cc document URL carries `&theme=<t>` (`documentUrl` in `extension/src/endpoints.js`, read at call time).
 - Webview state: `webview.js` calls `setState({sessionId})` on load (from `<body data-session-id>`, empty → `null`) and on `showDocument`. `registerWebviewPanelSerializer` hands it back as `state`; `state.sessionId` names the session the restored tab shows. A panel with no state is the pre-upgrade tab (see `docs/architecture.md`, on-disk state).
 - Each panel has its own channel: request ids, the ready flag and pending requests are per panel. The picker's `listConductors` and `newConductor` run through whichever ready tab hosts it.
 - Extension → relay uses an explicit target origin (cc's). The extension times a request out at 12 s (`REQUEST_TIMEOUT_MS`), above the relay's 10 s.
-- Webview CSP: `default-src 'none'; frame-src <ccOrigin>` (or `'none'`); `script-src 'nonce-<n>'`; `style-src <cspSource> 'unsafe-inline'`.
+- Webview CSP: `default-src 'none'; frame-src <ccOrigin>` (the proxy's origin as the webview reaches it, or `'none'`); `script-src 'nonce-<n>'`; `style-src <cspSource> 'unsafe-inline'`.
 - Messages from the embedded cc frame are ignored.
 
 ## Webview → cc frame

@@ -9,7 +9,7 @@ A [cc](https://github.com/UnmanagedCode/code-conductor) plugin plus a VS Code ex
 - Select text in any editor and the chip `file.ts:12-18 (7 lines)` appears in the composer, with the selected code as its data. With nothing selected the chip names the active file (path only).
 - A status bar item shows the last-active cc tab's state (`cc: <label>`, `no tab open`, `view-only (no chip)`, `session ended`, or an error code).
 
-Details: [docs/features.md](docs/features.md).
+The extension runs a loopback reverse proxy to cc, and the tabs load cc through it, so plugin views (code-editor, code-terminal, …) open inside the tab. Details: [docs/features.md](docs/features.md).
 
 ## Quick start
 
@@ -19,8 +19,9 @@ Details: [docs/features.md](docs/features.md).
    - Install from a host terminal: `make install`. Without node/npm on PATH it installs that existing `.vsix` (the checkout is shared) and never builds; if the `.vsix` is missing it says to run `make package`. With node/npm it builds first.
    - Run `make install` in a terminal on the machine running VS Code desktop, not in a Remote window's integrated terminal (its `code` installs on the remote).
    - Without `code` on PATH, use Extensions → "Install from VSIX…" on the built `.vsix`.
-3. Set `codeConductor.serverUrl` (default `http://127.0.0.1:8787`, cc's standard local URL) to cc as seen from the machine the extension runs on: the local machine by default, also in Remote windows (see "Remote windows").
-4. Run **cc: Open** (or click the editor-title button).
+3. **Upgrade both halves together.** The plugin half goes live when cc reloads the plugin (Rescan); the extension only after `make install` and a window reload. An old extension against the new plugin shows a blank tab, because the plugin no longer widens framing. Install the new extension and reload the window first (it works with the old plugin), then rescan the plugin in cc.
+4. Set `codeConductor.serverUrl` (default `http://127.0.0.1:8787`, cc's standard local URL) to cc as seen from the machine the extension runs on: the local machine by default, also in Remote windows (see "Remote windows").
+5. Run **cc: Open** (or click the editor-title button).
 
 ## Supported setups
 
@@ -30,12 +31,12 @@ Details: [docs/features.md](docs/features.md).
 
 ## Remote windows
 
-The manifest declares `"extensionKind": ["ui", "workspace"]`. In a Remote window (Dev Container, Remote-SSH, WSL, Codespaces) the extension runs on the local VS Code side when it is installed locally. `codeConductor.serverUrl` is then resolved on the local machine and used as written, never forwarded.
+The manifest declares `"extensionKind": ["ui", "workspace"]`. In a Remote window (Dev Container, Remote-SSH, WSL, Codespaces) the extension runs on the local VS Code side when it is installed locally. `codeConductor.serverUrl` is then resolved on the local machine by the extension's proxy and never forwarded.
 
 Not exercised in a real Remote window.
 
 - **Dev Container, cc on the Docker host** (VS Code desktop on that machine): the default URL reaches cc. Nothing is needed in `devcontainer.json`.
-- **Install it locally:** `make install` from a host terminal, as in Quick start. If it is installed only on the remote (`customizations.vscode.extensions` in `devcontainer.json`, or `make install` inside the container), VS Code runs it there; the URL is then the remote's loopback, forwarded with `asExternalUri`.
+- **Install it locally:** `make install` from a host terminal, as in Quick start. If it is installed only on the remote (`customizations.vscode.extensions` in `devcontainer.json`, or `make install` inside the container), VS Code runs it there; the proxy then runs on the remote, resolves `serverUrl` there, and the tab reaches the proxy through `asExternalUri`.
 - **Chips:** a remote document's `path:` is its path on the remote (from the `vscode-remote` URI), and empty-selection file chips work. There is no path mapping: the conductor reads that path where cc runs.
 
 **cc on the remote** (Remote-SSH, Codespaces, a cc inside the container). Pick one:
@@ -46,13 +47,13 @@ Not exercised in a real Remote window.
   "remote.extensionKind": { "code-conductor.code-vscode": ["workspace"] }
   ```
 
-  The id is `publisher.name` from `extension/package.json`. Install the extension on the remote too (Extensions view → "Install in <remote>"); with `workspace` only, a local-only install does not run. Reload. `serverUrl` is then resolved on the remote and a loopback URL is forwarded with `asExternalUri`.
+  The id is `publisher.name` from `extension/package.json`. Install the extension on the remote too (Extensions view → "Install in <remote>"); with `workspace` only, a local-only install does not run. Reload. The proxy then runs on the remote, `serverUrl` is resolved on the remote (any URL works, not only loopback), and the tab reaches the proxy through `asExternalUri`; Codespaces' forwarding is untested.
 - **Keep it local and forward the port:** Ports view → Forward a Port → 8787, or `ssh -L 8787:127.0.0.1:8787 <host>`, with the default URL. If local 8787 is taken (a local cc), forward to another local port and set `serverUrl` to it.
 
 ## Known limitations
 
 - code-hub shares behind its login are unsupported (its `hub_auth` cookie is `SameSite=Lax`, which Chromium drops in the tab's cross-site iframe).
-- Plain `http://` on a non-loopback address is unsupported (presumed blocked as mixed content).
+- The tab's cc runs at the proxy's `http://127.0.0.1:<port>`, not at `serverUrl`'s origin, so its browser storage (composer drafts, cc UI preferences, session stash, service worker, plugins' own storage) is separate from a browser cc at `serverUrl`, from other workspaces' tabs and from empty windows. The port is stable per workspace while it is free, so drafts survive a window reload there; in an empty window, or after the port fell back to a free one (the same workspace open in two windows), they do not. Tab state saved under the old `serverUrl` origin is lost once on upgrade.
 - Desktop VS Code only; browser-hosted VS Code (vscode.dev, code-server) is untested and not admitted.
 - Chips reach only visible cc tabs. A tab shown later gets the chip it missed only if the editor that produced it is still visible and the tab didn't already get it. A cc tab in the same editor group as the file is therefore never caught up from it, and a chip cleared with × does not return on a switch.
 - After a reload, a session whose background tab has not been shown yet opens a second tab when picked; the stale tab closes when shown.
@@ -61,7 +62,8 @@ Not exercised in a real Remote window.
 - A file chip carries the path only; the conductor reads the saved file where cc runs.
 - Embedded tabs take VS Code's theme by emulating `prefers-color-scheme` inside cc's page and hiding cc's stored choice from reads. This depends on cc's `web/src/app/theme.ts` following `prefers-color-scheme` live when no choice is stored, and on the storage key `code-conductor:theme` (`THEME_STORAGE_KEY` in `plugin/embedTheme.mjs`). If cc changes either, embedded tabs may stop following VS Code's theme; `tests/real-cc-theme.smoke.test.mjs` fails on it. cc's `web/index.html` pre-paint script is not covered: the shim paints first, so it only matters for the first frame if the shim were absent.
 - A reload cc starts itself after a live theme switch can briefly show the theme the tab opened with.
-- Any VS Code webview can frame the plugin's pages; cc's API is open to whatever reaches its port regardless.
+- Any `vscode-webview:` / `vscode-file:` context that knows the proxy's port can frame everything served through it: cc's whole UI and every plugin. Ordinary web pages cannot, and requests reach cc with their own Origin as they would directly; cc's API is open to whatever reaches its port regardless.
+- With a non-loopback `serverUrl` the loopback proxy exposes that cc to local processes, which could reach it directly anyway.
 
 ## Development
 

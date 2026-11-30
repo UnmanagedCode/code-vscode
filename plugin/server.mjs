@@ -2,11 +2,11 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { ccRootFromPrefix, frameAncestorsDirective, serveDocument } from './embed.mjs';
+import { ccRootFromPrefix, serveDocument } from './embed.mjs';
 
 const here = (name) => fileURLToPath(new URL(name, import.meta.url));
 
-const RELAY_CSP = `default-src 'none'; script-src 'self'; connect-src 'self'; ${frameAncestorsDirective()}`;
+const RELAY_CSP = `default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'`;
 const SCRIPTS = new Set(['/relay.mjs', '/relayCore.mjs']);
 
 function send(res, status, type, body, extra = {}) {
