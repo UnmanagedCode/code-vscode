@@ -63,19 +63,36 @@ Request `{reqId, op, ...args}`; response `{type: 'result', reqId, ok: true, valu
 - The tab's embedded cc under `?focus=<sid>` registers as a viewer, so showing the conductor right after `newConductor` keeps it; chip writes have no effect on reaping.
 - Consequence: absence from `listConductors` never means ended; only `SESSION_NOT_LIVE` does.
 
-## Webview ↔ extension messages (`extension/media/webview.js`, `extension/src/view.js`)
+## Webview ↔ extension messages (`extension/media/webview.js`, `extension/src/webviewChannel.js`)
+
+The same channel serves an editor tab's panel and the side bar's view.
 
 | Direction | Message |
 |---|---|
-| extension → webview | `{type: 'theme', theme: 'dark'\|'light'}` (VS Code's theme changed; other values ignored); `{type: 'relayRequest', msg: {reqId, op, ...}}`; `{type: 'showDocument', url, sessionId}` (applied only for cc's origin; `sessionId` becomes the panel's webview state) |
-| webview → extension | `{type: 'relayReady'}`; `{type: 'relayResult', msg}` (only from the relay frame with the proxy's origin); `{type: 'connect'}` (Connect button; runs the picker for that tab) |
+| extension → webview | `{type: 'theme', theme: 'dark'\|'light'}` (VS Code's theme changed; other values ignored); `{type: 'relayRequest', msg: {reqId, op, ...}}`; `{type: 'showDocument', url, sessionId, rootSessionId}` (applied only for cc's origin; both ids become the webview state); `{type: 'toCc', data}` (`data` is posted to the cc frame with `targetOrigin` = ccOrigin); `{type: 'saveState', sessionId, rootSessionId}` (sets the webview state without a reload) |
+| webview → extension | `{type: 'relayReady'}`; `{type: 'relayResult', msg}` (only from the relay frame with the proxy's origin); `{type: 'connect'}` (Connect button; runs the picker for that tab, or reconnects the side bar); `{type: 'ccMessage', data}` (an object the cc frame posted; see below); `{type: 'ccLoad'}` (the cc frame loaded, on every load) |
 
 - Theme: the webview body carries `data-theme` (the theme at render); the cc document URL carries `&theme=<t>` (`documentUrl` in `extension/src/endpoints.js`, read at call time).
-- Webview state: `webview.js` calls `setState({sessionId})` on load (from `<body data-session-id>`, empty → `null`) and on `showDocument`. `registerWebviewPanelSerializer` hands it back as `state`; `state.sessionId` names the session the restored tab shows. A panel with no state is the pre-upgrade tab (see `docs/architecture.md`, on-disk state).
+- Webview state: `webview.js` calls `setState({sessionId, rootSessionId})` on load (from `<body data-session-id>` and `data-root-session-id`, empty → `null`), on `showDocument` and on `saveState`. `registerWebviewPanelSerializer` hands it back as `state`; `state.sessionId` is the session the restored tab shows and `state.rootSessionId` its tree. A state without `rootSessionId` is migrated at restore (`upgradePanelState`). A panel with no state is the pre-upgrade tab (see `docs/architecture.md`, on-disk state).
 - Each panel has its own channel: request ids, the ready flag and pending requests are per panel. The picker's `listConductors` and `newConductor` run through whichever ready tab hosts it.
 - Extension → relay uses an explicit target origin (cc's). The extension times a request out at 12 s (`REQUEST_TIMEOUT_MS`), above the relay's 10 s.
 - Webview CSP: `default-src 'none'; frame-src <ccOrigin>` (the proxy's origin as the webview reaches it, or `'none'`); `script-src 'nonce-<n>'`; `style-src <cspSource> 'unsafe-inline'`.
-- Messages from the embedded cc frame are ignored.
+- Frames: the document carries each frame's URL as `data-src`; `webview.js` installs its `message` and cc-frame `load` listeners first and then sets `src`, because a cc page can post before its `load` event.
+- Message trust: `webview.js` is a contract-free pipe. A message from the cc frame is forwarded as `ccMessage` only when `event.source` is the cc frame's window, `event.origin` is cc's origin and `data` is an object; anything else (the relay frame, a foreign source or origin, non-objects) is dropped. The webview acts on none of it; the extension decodes it with `ccContract.js`, per receiver.
+
+## cc embedding contract
+
+cc's host-embedding contract, version 1, as the host sees it. `extension/src/ccContract.js` owns every spelling (envelope, type names, id pattern, side bar URL parameters); nothing else spells them.
+
+| Page | Receiver accepts | Receiver sends | Receiver |
+|---|---|---|---|
+| side bar (`endpoints().sidebarUrl`) | `openSession` | `activeSession` | `extension/src/sidebar.js` |
+| tab's cc document (`documentUrl`) | `sessionShown` | `showSession` | `extension/src/tabs.js` / `tab.js` |
+
+- `decode(data, accepted)` accepts only a version-1 object of a type in the receiver's own set, with both session ids matching the id pattern; every other type (`openView` included) is ignored. Unknown fields are ignored.
+- The side bar URL is the plugin URL plus `sidebarParams()` and `theme=<t>`; the plugin serves cc's document for any query, so the tab and the side bar share one plugin route and the theme shim.
+- The tab sends `showSession` and the side bar `activeSession` again after **every** cc frame load (`ccLoad`): the tab with the session it last reported or was asked for meanwhile, the side bar with the current active session (`null` included). `showSession` for an unknown session gets no answer, so nothing waits on one.
+- A report names `sessionId` and `rootSessionId`: the topmost non-conducted ancestor; the session is top-level exactly when they are equal.
 
 ## Webview → cc frame
 

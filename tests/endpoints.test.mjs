@@ -44,3 +44,25 @@ test('a setting that is not a URL fails the lookup', async () => {
   const { ready } = run('UI', 'not a url');
   await assert.rejects(ready);
 });
+
+// Invariant B10: the side bar URL is on the same proxy origin and base path as the tab's, on both sides of a Remote window.
+test('sidebarUrl is the plugin URL with the contract\'s side bar parameters and the theme, on the same origin as the document; asExternalUri only on the workspace side', async () => {
+  for (const [side, expectOrigin, calls] of [['UI', PROXY, 0], ['Workspace', 'https://tunnel.example:5555', 1]]) {
+    const { fake, ready } = run(side, 'http://127.0.0.1:8787/base', 'https://tunnel.example:5555/ignored');
+    const e = await ready;
+    const u = new URL(e.sidebarUrl);
+    assert.equal(u.origin, expectOrigin);
+    assert.equal(u.pathname, '/base/plugins/code-vscode/');
+    assert.deepEqual(Object.fromEntries(u.searchParams), { view: 'sidebar', lenses: 'conductors', themeToggle: '0', theme: 'dark' });
+    assert.equal(fake.externalCalls.length, calls);
+  }
+});
+
+test('sidebarUrl carries the theme current when endpoints is called', async () => {
+  const fake = createFakeVscode();
+  let theme = 'light';
+  const call = () => endpoints({ vscode: fake.vscode, getServerUrl: () => 'http://127.0.0.1:8787', getTheme: () => theme, extensionKind: fake.vscode.ExtensionKind.UI, proxies: createFakeProxies({ url: PROXY }) });
+  assert.equal(new URL((await call()).sidebarUrl).searchParams.get('theme'), 'light');
+  theme = 'dark';
+  assert.equal(new URL((await call()).sidebarUrl).searchParams.get('theme'), 'dark');
+});

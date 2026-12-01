@@ -62,11 +62,29 @@ test('disposing one panel fails only its own pending requests, rejects its waite
   assert.equal((await reqB).ok, true);
 });
 
-test('setDocument posts showDocument with the url and the sessionId', () => {
+test('setDocument posts showDocument with the url and both ids', () => {
   const { make } = setup();
   const a = make();
-  a.view.setDocument('http://h/plugins/code-vscode/?focus=s1', 's1');
-  assert.deepEqual(a.panel.webview.posted.at(-1), { type: 'showDocument', url: 'http://h/plugins/code-vscode/?focus=s1', sessionId: 's1' });
+  a.view.setDocument('http://h/plugins/code-vscode/?focus=s1', { sessionId: 's1', rootSessionId: 'r1' });
+  assert.deepEqual(a.panel.webview.posted.at(-1), { type: 'showDocument', url: 'http://h/plugins/code-vscode/?focus=s1', sessionId: 's1', rootSessionId: 'r1' });
+});
+
+test('cc messages and cc loads from the page are emitted as events; toCc and saveState post to the page; both are no-ops once disposed', () => {
+  const { make } = setup();
+  const a = make();
+  const seen = [];
+  a.view.on('cc', (d) => seen.push(['cc', d]));
+  a.view.on('ccLoad', () => seen.push('ccLoad'));
+  a.panel.webview.handler({ type: 'ccMessage', data: { cc: 1, type: 'sessionShown' } });
+  a.panel.webview.handler({ type: 'ccLoad' });
+  assert.deepEqual(seen, [['cc', { cc: 1, type: 'sessionShown' }], 'ccLoad']);
+  a.view.toCc({ cc: 1, type: 'showSession', sessionId: 's' });
+  a.view.saveState({ sessionId: 's', rootSessionId: 'r' });
+  assert.deepEqual(a.panel.webview.posted.slice(-2), [{ type: 'toCc', data: { cc: 1, type: 'showSession', sessionId: 's' } }, { type: 'saveState', sessionId: 's', rootSessionId: 'r' }]);
+  a.panel.dispose();
+  const n = a.panel.webview.posted.length;
+  a.view.toCc({}); a.view.saveState({ sessionId: 's', rootSessionId: 'r' });
+  assert.equal(a.panel.webview.posted.length, n);
 });
 
 test('isVisible reads panel.visible; viewState events report active and visible', () => {
@@ -114,8 +132,9 @@ test('createPanel opens beside the editor, retained and scripted; reveal and set
 test('load renders the session id into the page, showMessage renders an unbound page', () => {
   const { make } = setup();
   const a = make();
-  a.view.load({ ccOrigin: 'http://h', relayUrl: 'http://h/r', documentUrl: 'http://h/d', sessionId: 's1' });
+  a.view.load({ ccOrigin: 'http://h', relayUrl: 'http://h/r', documentUrl: 'http://h/d', sessionId: 's1', rootSessionId: 'r1' });
   assert.match(a.panel.webview.html, /data-session-id="s1"/);
+  assert.match(a.panel.webview.html, /data-root-session-id="r1"/);
   a.view.showMessage('hello');
   assert.match(a.panel.webview.html, /data-session-id=""/);
   assert.doesNotMatch(a.panel.webview.html, /<iframe/);

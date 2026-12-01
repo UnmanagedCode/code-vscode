@@ -1,6 +1,6 @@
 'use strict';
-// The cc tabs of a window: which exist, which session each shows, the picker that opens or reveals them,
-// the chip fan-out to the visible ones, and the status bar.
+// The cc tabs of a window: which exist, which session tree each shows, the picker and side bar requests that open,
+// reveal or navigate them, the chip fan-out to the eligible ones, the active session, and the status bar.
 
 const { createPanel, createTabView } = require('./view');
 const { createTab } = require('./tab');
@@ -8,6 +8,8 @@ const { createChipWriter } = require('./chipWriter');
 const { endpoints } = require('./endpoints');
 const { pickerItems, pickConductor } = require('./picker');
 const { themeOf, currentTheme } = require('./theme');
+const { upgradePanelState } = require('./migrations');
+const { TYPES, decode, isTopLevel } = require('./ccContract');
 
 const STATUS_TEXT = {
   connecting: () => 'cc: connecting',
@@ -28,34 +30,65 @@ const STATUS_TEXT = {
  *   vscode.window.onDidChangeActiveColorTheme — every tab, hidden or not, is told the new theme
  *   source — chipSync's refresh() and latestShown(column)
  *   takeLegacySessionId() — migrations: the session of the pre-upgrade single tab, once
+ * A tab shows one session tree (keyed by its root session: the topmost non-conducted ancestor) and follows the session the
+ * embedded cc reports; at most one tab per tree.
  */
 function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extensionKind, proxies, source, takeLegacySessionId }) {
   const getTheme = () => currentTheme(vscode);
   const bar = vscode.window.createStatusBarItem();
   bar.command = 'codeConductor.open';
-  // Every tab, in creation order; bySid holds the bound ones — at most one tab per session.
+  // Every tab, in creation order; byRoot holds the bound ones — at most one tab per tree.
   const all = new Set();
-  const bySid = new Map();
+  const byRoot = new Map();
+  const activeListeners = [];
+  let reportedActive = null;
   let lastActive = null;
   let picking = false;
+
+  /**
+   * Reports the session the last-active tab shows (null when none) to the listeners, when it changed. Evaluated at the end of
+   * the current turn, so a tab adopted and bound in one go never reports a moment without a session.
+   */
+  let activeQueued = false;
+  function refreshActive() {
+    if (activeQueued) return;
+    activeQueued = true;
+    queueMicrotask(() => {
+      activeQueued = false;
+      const sid = lastActive?.sid ?? null;
+      if (sid === reportedActive) return;
+      reportedActive = sid;
+      for (const fn of activeListeners) fn(sid);
+    });
+  }
 
   function refreshBar() {
     bar.text = lastActive ? STATUS_TEXT[lastActive.state?.kind ?? 'unbound'](lastActive) : 'cc: no tab open';
     bar.show();
+    refreshActive();
   }
+
+  /** The tab owns `root`, and releases any tree it held before. */
+  function claim(tab, root) {
+    for (const [r, t] of byRoot) if (t === tab) byRoot.delete(r);
+    byRoot.set(root, tab);
+  }
+
+  /** A tab takes chips only while it shows a top-level session: the chip goes to its root, which is that session. */
+  const eligible = (tab) => !!tab.root && isTopLevel({ sessionId: tab.sid, rootSessionId: tab.root });
 
   const reportFailure = (e) => vscode.window.showErrorMessage(`cc: ${e?.message ?? e}`);
 
   /** A visible tab gets the current chip, forced past the file-chip dedupe; a hidden one gets nothing by any path. */
   function pushTo(tab) {
-    if (!tab.view.isVisible()) return;
+    if (!tab.view.isVisible() || !eligible(tab)) return;
     const chip = source.refresh();
     if (chip) tab.writer.offer(chip, { force: true });
   }
 
   /** A tab shown again gets the chip it missed, when the editor that produced it is still visible beside it. */
   function catchUp(tab) {
-    if (!tab.sid) return;
+    if (!eligible(tab)) return;
     const chip = source.latestShown(tab.view.viewColumn());
     if (chip && !tab.writer.has(chip.seq)) tab.writer.offer(chip); // not forced: the file-key dedupe keeps a × on a file chip
   }
@@ -64,20 +97,25 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
     const view = createTabView({ vscode, extensionUri, randomBytes, panel, getTheme });
     let tab;
     const writer = createChipWriter({
-      send: (message) => (tab.sid ? view.request({ ...message, sid: tab.sid }) : Promise.resolve({ ok: false, code: 'SESSION_NOT_LIVE' })),
+      send: (message) => (tab.root ? view.request({ ...message, sid: tab.root }) : Promise.resolve({ ok: false, code: 'SESSION_NOT_LIVE' })),
       onResult: (result) => tab.onChipResult(result),
     });
     tab = createTab({
       vscode, view, writer,
       endpoints: () => endpoints({ vscode, getServerUrl, getTheme, extensionKind, proxies }),
       onState: refreshBar,
-      onUnbound: (t, sid) => { if (bySid.get(sid) === t) bySid.delete(sid); },
+      onUnbound: (t, root) => { if (byRoot.get(root) === t) byRoot.delete(root); },
       pushTo,
     });
     all.add(tab);
     if (panel.active) lastActive = tab;
     view.on('ready', () => tab.onRelayReady());
     view.on('connect', () => { void open({ target: tab }); });
+    view.on('ccLoad', () => tab.onCcLoad());
+    view.on('cc', (data) => {
+      const shown = tab.root ? decode(data, [TYPES.sessionShown]) : null;
+      if (shown) onShown(tab, shown);
+    });
     let shown = view.isVisible();
     view.on('viewState', ({ active, visible }) => {
       if (active) { lastActive = tab; refreshBar(); }
@@ -88,7 +126,7 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
     view.on('close', () => {
       tab.dispose();
       all.delete(tab);
-      for (const [sid, t] of bySid) if (t === tab) bySid.delete(sid);
+      for (const [root, t] of byRoot) if (t === tab) byRoot.delete(root);
       if (lastActive === tab) lastActive = [...all].at(-1) ?? null;
       refreshBar();
     });
@@ -96,19 +134,51 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
     return tab;
   }
 
-  /** Binds an unbound tab whose relay is loaded. A session that already has a tab reveals that tab instead. */
-  async function bindTab(tab, sid, label) {
-    const existing = bySid.get(sid);
-    if (existing && existing !== tab) { existing.view.reveal(); return; }
-    bySid.set(sid, tab);
-    await tab.bind(sid, label);
+  /** The tab's cc frame reported the session it shows. */
+  function onShown(tab, shown) {
+    const { sessionId, rootSessionId } = shown;
+    if (rootSessionId === tab.root) {
+      const wasEligible = eligible(tab);
+      tab.onShown(shown);
+      if (!wasEligible && eligible(tab) && tab.view.isVisible()) catchUp(tab);
+    } else {
+      const owner = byRoot.get(rootSessionId);
+      if (owner && owner !== tab) {
+        // The tree already has a tab, which wins (as on restore).
+        owner.view.reveal();
+        if (owner.sid !== sessionId) owner.navigate(sessionId);
+        tab.view.dispose();
+        return;
+      }
+      // A new top-level session in this tab is a bind to a new tree.
+      claim(tab, rootSessionId);
+      tab.writer.disable();
+      tab.writer.enable();
+      tab.onShown(shown);
+      pushTo(tab);
+    }
+    refreshActive();
   }
 
-  /** A new tab beside the editor, created bound to `sid`. */
-  async function openNew(sid, label) {
+  /** Reveals the tab of a tree, showing `sid` in it. */
+  function showIn(tab, sid) {
+    tab.view.reveal();
+    if (tab.sid !== sid) tab.navigate(sid);
+  }
+
+  /** Binds an unbound tab whose relay is loaded. A tree that already has a tab reveals that tab instead. */
+  async function bindTab(tab, sid, label) {
+    const existing = byRoot.get(sid);
+    if (existing && existing !== tab) { showIn(existing, sid); return; }
+    claim(tab, sid);
+    await tab.bind(sid, sid, label);
+  }
+
+  /** A new tab beside the editor, created bound to `sid`, a session of the tree `root`. */
+  async function openNew(sid, root, label = null) {
     const tab = adopt(createPanel(vscode, extensionUri));
-    bySid.set(sid, tab);
-    await tab.start(sid, label);
+    claim(tab, root);
+    await tab.start(sid, root, label);
   }
 
   const readyTabs = () => [...all].filter((t) => t.hasRelay());
@@ -142,7 +212,7 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
         done();
         return;
       }
-      const pick = await pickConductor(vscode, pickerItems(list.value, [...bySid].map(([sid, t]) => ({ sid, label: t.label ?? sid.slice(0, 8) }))));
+      const pick = await pickConductor(vscode, pickerItems(list.value, [...byRoot].map(([root, t]) => ({ sid: root, label: t.label ?? root.slice(0, 8) }))));
       if (host.view.isDisposed()) return;
       if (!pick) { done(); return; }
 
@@ -159,19 +229,19 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
         sid = made.value.sessionId;
         label = 'New conductor';
       }
-      const existing = bySid.get(sid);
+      const existing = byRoot.get(sid);
       if (existing) {
-        existing.view.reveal();
+        showIn(existing, sid);
         if (existing !== host) done();
-      } else if (!host.sid) {
+      } else if (!host.root) {
         await bindTab(host, sid, label);
       } else {
-        await openNew(sid, label);
+        await openNew(sid, sid, label);
       }
     } catch (e) {
       reportFailure(e);
       // A transient host that never got a session would be a blank tab.
-      if (transient && host && !host.sid && !host.view.isDisposed()) host.view.dispose();
+      if (transient && host && !host.root && !host.view.isDisposed()) host.view.dispose();
     } finally { picking = false; }
   }
 
@@ -185,22 +255,32 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
 
   return {
     open,
-    /** Chips go to bound tabs that are visible right now; a hidden tab catches up when shown (see catchUp). */
+    /** Chips go to tabs that are visible right now and show a top-level session; a hidden tab catches up when shown (see catchUp). */
     onChip(chip) {
-      for (const tab of all) if (tab.sid && tab.view.isVisible()) tab.writer.offer(chip);
+      for (const tab of all) if (eligible(tab) && tab.view.isVisible()) tab.writer.offer(chip);
     },
+    /** A session of the tree `root` was asked for (the side bar): its tab is revealed and navigated, or one opens on it. */
+    async openSession({ sessionId, rootSessionId }) {
+      const owner = byRoot.get(rootSessionId);
+      if (owner) { showIn(owner, sessionId); return; }
+      try { await openNew(sessionId, rootSessionId); } catch (e) { reportFailure(e); }
+    },
+    /** `fn(sid | null)` whenever the session shown by the last-active tab changes. */
+    onActiveSession(fn) { activeListeners.push(fn); },
     /** Registered for VIEW_TYPE so a window reload restores each tab with the session its panel state names. */
     serializer: {
       async deserializeWebviewPanel(panel, state) {
-        let sid = state?.sessionId ?? null;
-        if (sid && bySid.has(sid)) { panel.dispose(); return; }
+        const saved = upgradePanelState(state);
+        let sid = saved?.sessionId ?? null;
+        let root = saved?.rootSessionId ?? null;
+        if (root && byRoot.has(root)) { panel.dispose(); return; }
         const tab = adopt(panel);
         // A panel with no state of its own (no sessionId key at all; an unbound or ended tab persists null) is the single
-        // tab of the pre-upgrade extension: its session is in workspaceState.
-        if (!sid && !(state && 'sessionId' in state)) sid = (await takeLegacySessionId()) ?? null;
-        if (sid && !bySid.has(sid)) {
-          bySid.set(sid, tab);
-          tab.start(sid).catch(reportFailure);
+        // tab of the pre-upgrade extension: its session is in workspaceState, and it was a top-level conductor.
+        if (!sid && !(saved && 'sessionId' in saved)) { sid = (await takeLegacySessionId()) ?? null; root = sid; }
+        if (sid && root && !byRoot.has(root)) {
+          claim(tab, root);
+          tab.start(sid, root).catch(reportFailure);
         } else {
           tab.unbind('none');
         }

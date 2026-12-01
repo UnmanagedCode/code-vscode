@@ -7,6 +7,9 @@ const { createTabs } = require('./tabs');
 const { createProxies } = require('./proxy');
 const { takeLegacySessionId } = require('./migrations');
 const { shapeEditor } = require('./chipShape');
+const { createSidebar } = require('./sidebar');
+const { endpoints } = require('./endpoints');
+const { currentTheme } = require('./theme');
 
 function activate(context, vscode = require('vscode')) {
   const source = createChipSync({
@@ -21,21 +24,35 @@ function activate(context, vscode = require('vscode')) {
   // The port stays the same across reloads of a workspace window; an empty window has no storage URI and takes any port.
   const proxies = createProxies({ portKey: context.storageUri?.toString() ?? null });
 
+  const getServerUrl = () => vscode.workspace.getConfiguration('codeConductor').get('serverUrl');
+  const getTheme = () => currentTheme(vscode);
+
   const tabs = createTabs({
     vscode,
     proxies,
     extensionUri: context.extensionUri,
     randomBytes,
-    getServerUrl: () => vscode.workspace.getConfiguration('codeConductor').get('serverUrl'),
+    getServerUrl,
     extensionKind: context.extension.extensionKind,
     source,
     takeLegacySessionId: () => takeLegacySessionId(context.workspaceState),
   });
 
+  const sidebar = createSidebar({
+    vscode,
+    extensionUri: context.extensionUri,
+    randomBytes,
+    getTheme,
+    endpoints: () => endpoints({ vscode, getServerUrl, getTheme, extensionKind: context.extension.extensionKind, proxies }),
+    onOpenSession: (r) => tabs.openSession(r),
+  });
+  tabs.onActiveSession((sid) => sidebar.setActive(sid));
+
   context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider(sidebar.VIEW_ID, sidebar.provider, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, tabs.serializer),
     vscode.commands.registerCommand('codeConductor.open', () => tabs.open()),
-    { dispose: () => { source.dispose(); tabs.dispose(); } },
+    { dispose: () => { source.dispose(); tabs.dispose(); sidebar.dispose(); } },
     { dispose: () => { void proxies.dispose(); } },
   );
 }

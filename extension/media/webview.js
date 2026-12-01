@@ -1,5 +1,5 @@
-// The outer webview script: hosts the cc iframe and the hidden relay iframe,
-// and forwards messages between the extension host and the relay.
+// The outer webview script: hosts the cc iframe and the hidden relay iframe, and forwards messages between the extension
+// host and them. It is a trusted pipe: it knows no cc contract message, only where a message came from.
 (function () {
   'use strict';
   const vscode = acquireVsCodeApi();
@@ -12,11 +12,18 @@
   const sendTheme = () => {
     if (theme && ccFrame && ccOrigin) ccFrame.contentWindow.postMessage({ type: 'code-vscode:theme', theme }, ccOrigin);
   };
-  // A reload cc starts itself reopens the page with the URL's stale theme; the shim ignores this when it already matches.
-  if (ccFrame) ccFrame.addEventListener('load', sendTheme);
+  // Every load of the cc page (a reload cc starts itself included): the page's URL carries a stale theme the shim ignores
+  // when it already matches, and the extension re-sends whatever the page must be told after a load.
+  if (ccFrame) {
+    ccFrame.addEventListener('load', () => {
+      sendTheme();
+      vscode.postMessage({ type: 'ccLoad' });
+    });
+  }
 
-  // The panel's persisted state: VS Code hands it back to the serializer, so a restored tab knows its session.
-  vscode.setState({ sessionId: document.body.dataset.sessionId || null });
+  // The panel's persisted state: VS Code hands it back to the serializer, so a restored tab knows its session and tree.
+  const saveState = (sessionId, rootSessionId) => vscode.setState({ sessionId: sessionId ?? null, rootSessionId: rootSessionId ?? null });
+  saveState(document.body.dataset.sessionId || null, document.body.dataset.rootSessionId || null);
 
   const connect = document.getElementById('connect');
   if (connect) connect.addEventListener('click', () => vscode.postMessage({ type: 'connect' }));
@@ -31,19 +38,29 @@
       else if (ev.data.type === 'result') vscode.postMessage({ type: 'relayResult', msg: ev.data });
       return;
     }
-    // Nothing the embedded cc page posts is acted on.
-    if (from(ev, ccFrame)) return;
+    if (from(ev, ccFrame)) {
+      // The cc page's own messages go to the extension, which decodes them; nothing here acts on them.
+      if (ev.origin === ccOrigin && ev.data !== null && typeof ev.data === 'object') vscode.postMessage({ type: 'ccMessage', data: ev.data });
+      return;
+    }
 
     const msg = ev.data;
     if (!msg) return;
     if (msg.type === 'relayRequest' && relayFrame && ccOrigin) {
       relayFrame.contentWindow.postMessage(msg.msg, ccOrigin);
+    } else if (msg.type === 'toCc' && ccFrame && ccOrigin) {
+      ccFrame.contentWindow.postMessage(msg.data, ccOrigin);
     } else if (msg.type === 'theme' && (msg.theme === 'dark' || msg.theme === 'light')) {
       theme = msg.theme;
       sendTheme();
+    } else if (msg.type === 'saveState') {
+      saveState(msg.sessionId, msg.rootSessionId);
     } else if (msg.type === 'showDocument' && ccFrame && ccOrigin && new URL(msg.url).origin === ccOrigin) {
       ccFrame.src = msg.url;
-      vscode.setState({ sessionId: msg.sessionId ?? null });
+      saveState(msg.sessionId, msg.rootSessionId);
     }
   });
+
+  // The listeners are in place before any frame loads: the cc page may post before its load event.
+  for (const frame of [ccFrame, relayFrame]) if (frame && frame.dataset.src) frame.src = frame.dataset.src;
 })();

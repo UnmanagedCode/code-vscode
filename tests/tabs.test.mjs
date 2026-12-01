@@ -450,3 +450,252 @@ test('after dispose no theme change is posted', async () => {
   t.fake.fireColorTheme(t.fake.vscode.ColorThemeKind.Light);
   assert.deepEqual(themeMsgs(t.fake.panels[0]), []);
 });
+
+// ---- one tab per session tree ----
+
+const reportShown = (panel, sessionId, rootSessionId) => panel.webview.ccMessage({ cc: 1, type: 'sessionShown', sessionId, rootSessionId });
+const asked = (panel) => panel.webview.toCc();
+const showSession = (sessionId) => ({ cc: 1, type: 'showSession', sessionId });
+const savedState = (panel) => panel.webview.posted.filter((m) => m.type === 'saveState').at(-1);
+
+// Invariant B5: a session opened from the side bar that the list does not know (a pristine conductor) still gets a bound tab.
+test('openSession with no tab for the tree opens one on that session, bound to the tree, labelled by its root', async () => {
+  const t = setup();
+  await t.tabs.openSession({ sessionId: 'w1', rootSessionId: 's1' });
+  await settle();
+  assert.equal(t.fake.panels.length, 1);
+  assert.match(t.fake.panels[0].webview.html, /focus=w1/);
+  assert.match(t.fake.panels[0].webview.html, /data-root-session-id="s1"/);
+  assert.equal(t.fake.panels[0].title, 'cc: Refactor auth');
+  const u = setup({ conductors: [] });
+  await u.tabs.openSession({ sessionId: 'pristine-1', rootSessionId: 'pristine-1' });
+  await settle();
+  assert.equal(u.fake.panels[0].title, 'cc: pristine');
+  assert.equal(u.fake.statusBars[0].text, 'cc: pristine');
+});
+
+// Invariants B2/B4: the tree's tab is revealed and navigated; no second tab.
+test('openSession for a tree whose tab shows another session reveals it and asks it to show the session; the same session only reveals', async () => {
+  const t = setup();
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.tabs.open();
+  const panel = t.fake.panels[0];
+  panel.webview.ccLoad();
+  const before = asked(panel).length;
+  await t.tabs.openSession({ sessionId: 'w1', rootSessionId: 's1' });
+  assert.equal(t.fake.panels.length, 1);
+  assert.equal(panel.revealed, 1);
+  assert.deepEqual(asked(panel).slice(before), [showSession('w1')]);
+  await t.tabs.openSession({ sessionId: 's1', rootSessionId: 's1' });
+  assert.equal(panel.revealed, 2);
+  assert.equal(asked(panel).length, before + 1);
+});
+
+test('two fast openSession requests for one tree make one tab', async () => {
+  const t = setup();
+  await Promise.all([t.tabs.openSession({ sessionId: 'w1', rootSessionId: 's1' }), t.tabs.openSession({ sessionId: 'w2', rootSessionId: 's1' })]);
+  await settle();
+  assert.equal(t.fake.panels.length, 1);
+  assert.equal(t.fake.panels[0].revealed, 1);
+});
+
+// Invariant B2: in-tab navigation moves the tab's session, not its ownership.
+test('a report inside the tree moves the tab\'s session and state; the tree stays owned by the tab', async () => {
+  const t = setup();
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.tabs.open();
+  const panel = t.fake.panels[0];
+  reportShown(panel, 'w1', 's1');
+  assert.deepEqual(savedState(panel), { type: 'saveState', sessionId: 'w1', rootSessionId: 's1' });
+  assert.equal(t.fake.statusBars[0].text, 'cc: Refactor auth');
+  assert.equal(t.fake.panels.length, 1);
+  panel.webview.ccLoad();
+  assert.deepEqual(asked(panel).at(-1), showSession('w1'), 'a cc reload returns to the last reported session');
+});
+
+test('malformed reports, wrong types and reports of a tab with no tree change nothing', async () => {
+  const t = setup();
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.tabs.open();
+  const panel = t.fake.panels[0];
+  const posted = panel.webview.posted.length;
+  for (const bad of [{ cc: 2, type: 'sessionShown', sessionId: 'w', rootSessionId: 's1' }, { cc: 1, type: 'openSession', sessionId: 'w', rootSessionId: 's1' }, { cc: 1, type: 'sessionShown', sessionId: 'w x', rootSessionId: 's1' }, 'x', null]) panel.webview.ccMessage(bad);
+  assert.equal(panel.webview.posted.length, posted);
+  const unbound = t.fake.makePanel({ auto: false });
+  await t.tabs.serializer.deserializeWebviewPanel(unbound, { sessionId: null });
+  reportShown(unbound, 's9', 's9');
+  assert.equal(unbound.webview.posted.length, 0);
+});
+
+// Invariants B2/B3: one tab per tree even when the report names a tree another tab owns: the existing owner wins.
+test('a report naming a tree another tab owns reveals and navigates that owner and disposes the reporting tab', async () => {
+  const t = setup();
+  await openTwo(t);
+  const [a, b] = t.fake.panels;
+  a.webview.ccLoad();
+  reportShown(b, 'w1', 's1');
+  assert.equal(b.disposed, true);
+  assert.equal(a.disposed, false);
+  assert.equal(a.revealed, 1);
+  assert.deepEqual(asked(a).at(-1), showSession('w1'));
+  await t.tabs.openSession({ sessionId: 's2', rootSessionId: 's2' });
+  assert.equal(t.fake.panels.length, 3, 'the disposed tab\'s tree is free again');
+});
+
+test('a report of a new top-level session re-keys the tab: its old tree is free, the chip writer restarts, the new root labels it', async () => {
+  const t = setup({ current: chip });
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.tabs.open();
+  const panel = t.fake.panels[0];
+  assert.equal(t.writes('s1').length, 1);
+  reportShown(panel, 's2', 's2');
+  await settle();
+  assert.equal(t.writes('s2').length, 1, 'the new tree gets the current chip');
+  assert.equal(panel.title, 'cc: Fix build');
+  assert.deepEqual(savedState(panel), { type: 'saveState', sessionId: 's2', rootSessionId: 's2' });
+  await t.tabs.openSession({ sessionId: 's1', rootSessionId: 's1' });
+  assert.equal(t.fake.panels.length, 2, 'the old tree has no tab');
+  await t.tabs.openSession({ sessionId: 's2', rootSessionId: 's2' });
+  assert.equal(t.fake.panels.length, 2, 'the new tree is owned by the re-keyed tab');
+});
+
+// Invariant B3: restore.
+test('a restored {session, tree} state starts that session bound to the tree; a second panel for the tree is disposed', async () => {
+  const t = setup();
+  const p1 = t.fake.makePanel();
+  const p2 = t.fake.makePanel();
+  await t.tabs.serializer.deserializeWebviewPanel(p1, { sessionId: 'w1', rootSessionId: 's1' });
+  await t.tabs.serializer.deserializeWebviewPanel(p2, { sessionId: 's1', rootSessionId: 's1' });
+  await settle();
+  assert.match(p1.webview.html, /focus=w1/);
+  assert.match(p1.webview.html, /data-root-session-id="s1"/);
+  assert.equal(p1.title, 'cc: Refactor auth');
+  assert.equal(p2.disposed, true);
+  await t.tabs.openSession({ sessionId: 'w2', rootSessionId: 's1' });
+  assert.equal(t.fake.panels.length, 0, 'the restored tab owns the tree');
+});
+
+test('a restored pre-upgrade state (session only) is its own tree; a stateless panel takes the legacy session as its own tree', async () => {
+  const t = setup({ stored: 's2' });
+  const p1 = t.fake.makePanel();
+  const p2 = t.fake.makePanel();
+  await t.tabs.serializer.deserializeWebviewPanel(p1, { sessionId: 's1' });
+  await t.tabs.serializer.deserializeWebviewPanel(p2, undefined);
+  await settle();
+  assert.match(p1.webview.html, /data-root-session-id="s1"/);
+  assert.match(p2.webview.html, /data-session-id="s2"/);
+  assert.match(p2.webview.html, /data-root-session-id="s2"/);
+  await t.tabs.openSession({ sessionId: 's1', rootSessionId: 's1' });
+  await t.tabs.openSession({ sessionId: 's2', rootSessionId: 's2' });
+  assert.equal(t.fake.panels.length, 0);
+});
+
+// Invariant B4: the picker works by tree.
+test('the picker marks a conductor open when its tree has a tab, and picking it reveals and navigates that tab to the conductor', async () => {
+  const t = setup();
+  await t.tabs.openSession({ sessionId: 'w1', rootSessionId: 's1' });
+  await settle();
+  const panel = t.fake.panels[0];
+  panel.webview.ccLoad();
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.tabs.open();
+  assert.equal(t.fake.quickPicks[0].items[0].description, 'idle · open');
+  assert.equal(t.fake.panels.length, 1);
+  assert.equal(panel.revealed, 1);
+  assert.deepEqual(asked(panel).at(-1), showSession('s1'));
+});
+
+test('the picker lists an open tree whose root is not listed, once', async () => {
+  const t = setup({ conductors: live });
+  await t.tabs.openSession({ sessionId: 'h1', rootSessionId: 'h1' });
+  await settle();
+  t.fake.pickScript.push(undefined);
+  await t.tabs.open();
+  const items = t.fake.quickPicks[0].items;
+  assert.deepEqual(items.filter((i) => i.sessionId === 'h1').map((i) => i.description), ['open']);
+});
+
+// Invariant B6: the side bar is told which session the last-active tab shows.
+test('the active session follows activation, switching and in-tab navigation of the last-active tab, and is null after the last close', async () => {
+  const t = setup();
+  const seen = [];
+  t.tabs.onActiveSession((sid) => seen.push(sid));
+  await openTwo(t);
+  await settle();
+  assert.deepEqual(seen, ['s1', 's2']);
+  t.fake.panels[0].setActive(true);
+  await settle();
+  assert.equal(seen.at(-1), 's1');
+  reportShown(t.fake.panels[0], 'w1', 's1');
+  await settle();
+  assert.equal(seen.at(-1), 'w1');
+  reportShown(t.fake.panels[1], 'w2', 's2'); // not the last-active tab
+  await settle();
+  assert.equal(seen.at(-1), 'w1');
+  t.fake.panels[0].dispose();
+  await settle();
+  assert.equal(seen.at(-1), 'w2');
+  t.fake.panels[1].dispose();
+  await settle();
+  assert.equal(seen.at(-1), null);
+  assert.deepEqual(seen, ['s1', 's2', 's1', 'w1', 'w2', null], 'only changes are reported, and a tab bound as it opens never reports no session');
+});
+
+// Invariant B7: chips go only to tabs showing a top-level session, aimed at the tree's root.
+test('a chip reaches a tab on a top-level session, targeting its root; none while it shows a worker; navigating back catches up once, not forced', async () => {
+  const t = setup();
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.tabs.open();
+  const panel = t.fake.panels[0];
+  t.tabs.onChip(chip);
+  await settle();
+  assert.deepEqual(t.writes().map((m) => m.sid), ['s1']);
+
+  reportShown(panel, 'w1', 's1');
+  t.tabs.onChip(chip2);
+  await settle();
+  assert.equal(t.writes().length, 1, 'no chip while the tab shows a worker');
+
+  t.source.shown = chip2;
+  reportShown(panel, 's1', 's1');
+  await settle();
+  assert.deepEqual(t.writes().map((m) => [m.sid, m.title]), [['s1', chip.title], ['s1', chip2.title]]);
+
+  reportShown(panel, 'w1', 's1');
+  reportShown(panel, 's1', 's1');
+  await settle();
+  assert.equal(t.writes().length, 2, 'a chip the tab received is not re-sent');
+});
+
+test('catching up on navigating back respects a x: a file chip the tab already has is not re-sent, and a hidden tab gets nothing', async () => {
+  const file = { kind: 'file', key: '/a.ts', title: 'a.ts', data: 'path: /a.ts', seq: 1 };
+  const t = setup();
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.tabs.open();
+  const panel = t.fake.panels[0];
+  t.tabs.onChip(file);
+  await settle();
+  reportShown(panel, 'w1', 's1');
+  t.source.shown = { ...file, seq: 2 };
+  reportShown(panel, 's1', 's1');
+  await settle();
+  assert.equal(t.writes().length, 1);
+
+  const other = setup();
+  other.fake.pickScript.push(other.pickSid('s1'));
+  await other.tabs.open();
+  const p = other.fake.panels[0];
+  reportShown(p, 'w1', 's1');
+  p.setVisible(false);
+  other.source.shown = chip;
+  reportShown(p, 's1', 's1');
+  await settle();
+  assert.equal(other.writes().length, 0);
+});
+
+test('a worker-session tab is not pushed the current chip when it opens', async () => {
+  const t = setup({ current: chip });
+  await t.tabs.openSession({ sessionId: 'w1', rootSessionId: 's1' });
+  await settle();
+  assert.equal(t.writes().length, 0);
+});

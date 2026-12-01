@@ -1,6 +1,9 @@
 'use strict';
-// One cc tab's session lifecycle: loading the relay and document for a session, the connected / view-only / ended /
-// error states, and what a chip write's outcome does to them. Which tab exists and who gets chips is tabs.js's.
+// One cc tab's lifecycle: loading the relay and document for a session tree, following the session the embedded cc shows,
+// the connected / view-only / ended / error states, and what a chip write's outcome does to them. Which tab exists and who
+// gets chips is tabs.js's.
+
+const { encode, TYPES } = require('./ccContract');
 
 const RELAY_READY_TIMEOUT_MS = 15_000;
 
@@ -11,7 +14,7 @@ const RELAY_READY_TIMEOUT_MS = 15_000;
  *   writer — this tab's chip writer (enable, disable, dispose)
  *   endpoints() — async {serverUrl, ccOrigin, relayUrl, documentUrl(sid)}
  *   onState(tab) — the tab's state changed
- *   onUnbound(tab, sid) — the tab let go of `sid` (ended, or failed to connect)
+ *   onUnbound(tab, root) — the tab let go of its tree `root` (ended, or failed to connect)
  *   pushTo(tab) — bring the tab's chip up to date (forced; the registry skips hidden tabs)
  */
 function createTab({ vscode, view, writer, endpoints, onState, onUnbound, pushTo }) {
@@ -19,12 +22,16 @@ function createTab({ vscode, view, writer, endpoints, onState, onUnbound, pushTo
   let generation = 0;
   let disposed = false;
   let relay = false;
-  // The page shown while no session is bound, and the session id the panel keeps in its state across a reload.
+  // The page shown while no session is bound, and the ids the panel keeps in its state across a reload.
   let notice = null;
-  let persistedSid = null;
+  let persisted = { sessionId: null, rootSessionId: null };
+  // Whether the cc frame has loaded since the document was last (re)set, and the session asked for before that.
+  let loaded = false;
+  let queued = null;
 
+  // `root` is the session tree the tab belongs to (null while unbound); `sid` is the session of it the cc frame shows.
   const tab = {
-    view, writer, sid: null, state: null, label: null,
+    view, writer, sid: null, root: null, state: null, label: null,
     hasRelay: () => relay && !view.isDisposed(),
   };
 
@@ -36,20 +43,22 @@ function createTab({ vscode, view, writer, endpoints, onState, onUnbound, pushTo
   }
 
   function release() {
-    const old = tab.sid;
+    const old = tab.root;
     tab.sid = null;
+    tab.root = null;
     writer.disable();
     if (old) onUnbound(tab, old);
   }
 
   // The connection failed: the panel keeps its session in its state, so a reload retries it.
   function fail(code, text, show) {
-    persistedSid = tab.sid ?? persistedSid;
+    if (tab.root) persisted = { sessionId: tab.sid, rootSessionId: tab.root };
     release();
     relay = false;
+    loaded = false;
     notice = text;
     setState({ kind: 'error', code });
-    view.showMessage(text, persistedSid);
+    view.showMessage(text, persisted.sessionId, persisted.rootSessionId);
     if (show) show();
   }
 
@@ -80,7 +89,7 @@ function createTab({ vscode, view, writer, endpoints, onState, onUnbound, pushTo
     tab.label = label;
     relay = true;
     notice = null;
-    persistedSid = null;
+    persisted = { sessionId: null, rootSessionId: null };
     view.setTitle(`cc: ${label}`);
     setState({ kind: 'connected' });
     writer.enable();
@@ -88,40 +97,81 @@ function createTab({ vscode, view, writer, endpoints, onState, onUnbound, pushTo
   }
 
   Object.assign(tab, {
-    /** Loads the relay and the document for `sid` into the panel, then connects (labelled from cc unless `label` is given). */
-    async start(sid, label = null) {
+    /**
+     * Loads the relay and the document for `sid` (a session of the tree `root`) into the panel, then connects; the tab is
+     * labelled with the root's name from cc unless `label` is given.
+     */
+    async start(sid, root, label = null) {
       const g = generation;
       const stale = () => g !== generation || view.isDisposed();
       tab.sid = sid;
+      tab.root = root;
+      loaded = false;
+      queued = null;
       setState({ kind: 'connecting' });
       try {
         const ep = await endpoints();
         if (stale()) return;
-        view.load({ ccOrigin: ep.ccOrigin, relayUrl: ep.relayUrl, documentUrl: ep.documentUrl(sid), sessionId: sid });
+        view.load({ ccOrigin: ep.ccOrigin, relayUrl: ep.relayUrl, documentUrl: ep.documentUrl(sid), sessionId: sid, rootSessionId: root });
         relay = false;
         if (!(await relayReady(ep)) || stale()) return;
-        const name = label ?? await labelOf(sid);
+        const name = label ?? await labelOf(root);
         if (stale()) return;
         showConnected(name);
       } catch (e) {
-        if (!stale() && tab.sid === sid) fail('REQUEST_FAILED', 'Could not start the session.');
+        if (!stale() && tab.root === root) fail('REQUEST_FAILED', 'Could not start the session.');
         throw e;
       }
     },
 
-    /** Shows `sid` in a panel whose relay is already loaded, and connects. */
-    async bind(sid, label) {
+    /** Shows `sid` (a session of the tree `root`) in a panel whose relay is already loaded, and connects. */
+    async bind(sid, root, label) {
       const g = generation;
       tab.sid = sid;
+      tab.root = root;
+      loaded = false;
+      queued = null;
       setState({ kind: 'connecting' });
       try {
         const ep = await endpoints();
         if (g !== generation || view.isDisposed()) return;
-        view.setDocument(ep.documentUrl(sid), sid);
+        view.setDocument(ep.documentUrl(sid), { sessionId: sid, rootSessionId: root });
         showConnected(label);
       } catch (e) {
-        if (g === generation && tab.sid === sid) fail('REQUEST_FAILED', 'Could not show the session.');
+        if (g === generation && tab.root === root) fail('REQUEST_FAILED', 'Could not show the session.');
         throw e;
+      }
+    },
+
+    /** Asks the cc frame to show `sid`; never waits. Before the frame has loaded the request is sent on its next load. */
+    navigate(sid) {
+      if (!tab.root) return;
+      if (loaded) view.toCc(encode(TYPES.showSession, { sessionId: sid }));
+      else queued = sid;
+    },
+
+    /** The cc frame loaded: it is told which session to show, the one asked for meanwhile or else the one last reported. */
+    onCcLoad() {
+      loaded = true;
+      if (tab.root) view.toCc(encode(TYPES.showSession, { sessionId: queued ?? tab.sid }));
+      queued = null;
+    },
+
+    /** The cc frame reported the session it shows (the registry has settled which tree that is). */
+    onShown({ sessionId, rootSessionId }) {
+      const rekeyed = rootSessionId !== tab.root;
+      tab.sid = sessionId;
+      tab.root = rootSessionId;
+      view.saveState({ sessionId, rootSessionId });
+      // A new tree: the tab carries its root's name.
+      if (rekeyed) {
+        const g = generation;
+        void labelOf(rootSessionId).then((name) => {
+          if (g !== generation || view.isDisposed() || tab.root !== rootSessionId) return;
+          tab.label = name;
+          view.setTitle(`cc: ${name}`);
+          onState(tab);
+        });
       }
     },
 
@@ -130,17 +180,19 @@ function createTab({ vscode, view, writer, endpoints, onState, onUnbound, pushTo
       const g = generation;
       const ep = await endpoints();
       if (g !== generation || view.isDisposed()) return false;
-      view.load({ ccOrigin: ep.ccOrigin, relayUrl: ep.relayUrl, sessionId: persistedSid });
+      view.load({ ccOrigin: ep.ccOrigin, relayUrl: ep.relayUrl, sessionId: persisted.sessionId, rootSessionId: persisted.rootSessionId });
       relay = false;
+      loaded = false;
       return (await relayReady(ep)) && g === generation;
     },
 
     /** Lets go of the session: 'ended' (its conductor is gone) or 'none' (a panel that never had one). */
     unbind(kind) {
       const label = tab.label;
-      persistedSid = null;
+      persisted = { sessionId: null, rootSessionId: null };
       release();
       relay = false;
+      loaded = false;
       tab.label = null;
       view.setTitle('cc');
       if (kind === 'ended') {
@@ -157,15 +209,16 @@ function createTab({ vscode, view, writer, endpoints, onState, onUnbound, pushTo
 
     /** Shows the unbound page again (after the picker loaded the relay into it and ended without binding). */
     showNotice() {
-      if (tab.sid || notice === null || view.isDisposed()) return;
+      if (tab.root || notice === null || view.isDisposed()) return;
       relay = false;
-      view.showMessage(notice, persistedSid);
+      loaded = false;
+      view.showMessage(notice, persisted.sessionId, persisted.rootSessionId);
     },
 
     /** One chip write's outcome; the state changes and notifications only on a state change. */
     async onChipResult(result) {
       // A write still in flight when the tab closed resolves for a tab that no longer exists.
-      if (disposed || !tab.sid || tab.state?.kind === 'connecting') return;
+      if (disposed || !tab.root || tab.state?.kind === 'connecting') return;
       if (result.ok) {
         if (tab.state.kind !== 'connected') setState({ kind: 'connected' });
         return;

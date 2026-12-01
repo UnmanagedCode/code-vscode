@@ -12,4 +12,13 @@ async function takeLegacySessionId(workspaceState) {
   return sid;
 }
 
-module.exports = { SESSION_KEY, takeLegacySessionId };
+/**
+ * A restored panel's state in the current shape `{sessionId, rootSessionId}`. A state that names a session and no tree is from
+ * before tabs followed trees, when a tab showed only a top-level conductor, so the session is its own root. Idempotent.
+ */
+function upgradePanelState(state) {
+  if (state?.sessionId && !('rootSessionId' in state)) return { ...state, rootSessionId: state.sessionId };
+  return state;
+}
+
+module.exports = { SESSION_KEY, takeLegacySessionId, upgradePanelState };
