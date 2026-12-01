@@ -784,25 +784,80 @@ test('placement: the button on a visible unbound cc tab rebinds that tab in plac
   assert.ok(t.fake.panels[0].webview.posted.some((m) => m.type === 'showDocument' && m.sessionId === 's2'));
 });
 
-test('placement: an unbound ready host in another group than the rule\'s is not bound; the pick opens in the rule\'s group and the host gets its notice back', async () => {
+// A restored panel whose relay never loads: a cc tab that is never ready, so it is never the picker host.
+const restoreStuck = async (t, state, opts) => {
+  const panel = t.fake.makePanel({ auto: false, ...opts });
+  t.fake.panels.push(panel);
+  await t.tabs.serializer.deserializeWebviewPanel(panel, state);
+  await settle();
+  return panel;
+};
+
+test('placement: a ready host outside the rule\'s group whose session ends during the pick is not bound; the pick opens in the rule\'s group and the host shows its notice', async () => {
   const t = setup({ conductors: three, relay: (m) => (m.op === 'setChip' && m.sid === 's1' ? { ok: false, code: 'SESSION_NOT_LIVE' } : null) });
   t.fake.pickScript.push(t.pickSid('s1'));
   await t.tabs.open();
-  t.fake.panels[0].viewColumn = 1;
-  t.tabs.onChip(chip);
-  await settle(); // s1's tab ended: unbound, relay ready
-  assert.match(t.fake.panels[0].webview.html, /id="connect"/);
-  // A restored panel whose relay never loads is the most recent cc tab, in column 3: the rule's group.
-  const restored = t.fake.makePanel({ auto: false, viewColumn: 3 });
-  t.fake.panels.push(restored);
-  await t.tabs.serializer.deserializeWebviewPanel(restored, null);
-  t.fake.pickScript.push(t.pickSid('s3'));
+  const host = t.fake.panels[0];
+  host.viewColumn = 1;
+  // The most recently active cc tab is in column 3 but not ready, so the picker host is the ready tab in column 1.
+  await restoreStuck(t, null, { viewColumn: 3 });
+  const count = t.fake.panels.length;
+  assert.doesNotMatch(host.webview.html, /id="connect"/);
+  let renders = 0;
+  const html = Object.getOwnPropertyDescriptor(host.webview, 'html');
+  Object.defineProperty(host.webview, 'html', { get: html.get, set(v) { renders += 1; html.set(v); } });
+
+  t.fake.pickScript.push(async (items) => { t.tabs.onChip(chip); await settle(); renders = 0; return t.pickSid('s3')(items); }); // s1 ends during the pick
   await t.tabs.open();
+
+  assert.equal(t.fake.panels.length, count + 1);
   const made = t.fake.panels.at(-1);
-  assert.notEqual(made, restored);
+  assert.notEqual(made, host);
   assert.equal(made.created.show.viewColumn, 3);
-  assert.ok(made.webview.posted.some((m) => m.type === 'showDocument' && m.sessionId === 's3'));
-  assert.match(t.fake.panels[0].webview.html, /id="connect"/, 'the host is back to its notice, still unbound');
+  assert.equal(host.disposed, false);
+  assert.match(host.webview.html, /id="connect"/);
+  assert.equal(renders, 1, 'the host is given its notice back after the pick');
+});
+
+test('placement: from a cc tab button the most recent visible tab is the one clicked, however recent a hidden unbound tab is', async () => {
+  const t = setup({ conductors: three });
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.tabs.open();
+  t.fake.panels[0].viewColumn = 1;
+  const hidden = await restoreStuck(t, null, { viewColumn: 3, visible: false }); // unbound, most recent
+  const html = hidden.webview.html;
+  const posted = hidden.webview.posted.length;
+  const count = t.fake.panels.length;
+
+  t.fake.pickScript.push(t.pickSid('s2'));
+  await t.tabs.open({ fromCcTabButton: true });
+
+  assert.equal(t.fake.panels.length, count + 1);
+  assert.equal(t.fake.panels.at(-1).created.show.viewColumn, 1);
+  assert.equal(hidden.webview.html, html, 'the hidden tab is not reloaded or rebound');
+  assert.equal(hidden.webview.posted.length, posted);
+  assert.equal(hidden.disposed, false);
+});
+
+test('placement: a clicked visible tab that is bound but not ready is never made the target: it is not reloaded and the pick opens by the rule', async () => {
+  const t = setup({ conductors: three });
+  t.fake.pickScript.push(t.pickSid('s2'));
+  await t.tabs.open();
+  t.fake.panels[0].viewColumn = 3;
+  t.fake.panels[0].setVisible(false); // the ready tab is hidden, so the clicked tab is the stuck one
+  const stuck = await restoreStuck(t, { sessionId: 's1', rootSessionId: 's1' }, { viewColumn: 1 });
+  const html = stuck.webview.html;
+  const posted = stuck.webview.posted.length;
+  const count = t.fake.panels.length;
+
+  t.fake.pickScript.push(t.pickSid('s3'));
+  await t.tabs.open({ fromCcTabButton: true });
+
+  assert.equal(t.fake.panels.length, count + 1);
+  assert.equal(t.fake.panels.at(-1).created.show.viewColumn, 1);
+  assert.equal(stuck.webview.html, html, 'the bound tab is not reloaded');
+  assert.equal(stuck.webview.posted.length, posted);
+  assert.equal(stuck.disposed, false);
 });
 
 test('the status bar falls back to the most recently active remaining tab on close, not the most recently created', async () => {
