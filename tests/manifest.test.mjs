@@ -17,9 +17,11 @@ test('activation includes onStartupFinished so the status bar entry exists witho
   assert.ok(manifest.activationEvents.includes('onStartupFinished'));
 });
 
-test('the editor-title button covers file and untitled text editors', () => {
+test('the editor-title button shows on file, untitled and cc tabs', () => {
   const item = manifest.contributes.menus['editor/title'].find((m) => m.command === 'codeConductor.open');
-  assert.equal(item.when, 'activeEditor == workbench.editors.files.textFileEditor || activeEditor == workbench.editors.textResourceEditor');
+  assert.ok(item.when.includes('activeEditor == workbench.editors.files.textFileEditor'));
+  assert.ok(item.when.includes('activeEditor == workbench.editors.textResourceEditor'));
+  assert.ok(item.when.includes(`activeWebviewPanelId == '${VIEW_TYPE}'`));
 });
 
 test('every command used in a menu is contributed', () => {

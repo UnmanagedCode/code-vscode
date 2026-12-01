@@ -699,3 +699,118 @@ test('a worker-session tab is not pushed the current chip when it opens', async 
   await settle();
   assert.equal(t.writes().length, 0);
 });
+
+// Placement: a new tab opens in the group of the most recently active cc tab; beside the active editor when none exists.
+const BESIDE = -2;
+const withTabs = async (t, columns) => {
+  for (const [i, sid] of ['s1', 's2'].slice(0, columns.length).entries()) {
+    t.fake.pickScript.push(t.pickSid(sid));
+    await t.tabs.open();
+    t.fake.panels[i].viewColumn = columns[i];
+  }
+};
+const pickThird = async (t, opts) => {
+  t.fake.pickScript.push(t.pickSid('s3'));
+  await t.tabs.open(opts);
+  return t.fake.panels[2];
+};
+const three = [...live, { sessionId: 's3', displayLabel: 'Third', status: 'idle' }];
+
+test('placement: a picked unopened tree opens in the column of the most recently active cc tab, following activation', async () => {
+  const t = setup({ conductors: three });
+  await withTabs(t, [1, 3]);
+  t.fake.panels[0].setActive(true); // s1 in column 1 is now the most recent
+  const p = await pickThird(t);
+  assert.equal(p.created.show.viewColumn, 1);
+
+  const u = setup({ conductors: three });
+  await withTabs(u, [1, 3]);
+  assert.equal((await pickThird(u)).created.show.viewColumn, 3);
+});
+
+test('placement: after closing the most recently active tab the next tab goes to the previously active one, not the newest', async () => {
+  const t = setup({ conductors: [...three, { sessionId: 's4', displayLabel: 'Fourth', status: 'idle' }] });
+  for (const [i, sid] of ['s1', 's2', 's3'].entries()) { t.fake.pickScript.push(t.pickSid(sid)); await t.tabs.open(); t.fake.panels[i].viewColumn = i + 1; }
+  t.fake.panels[0].setActive(true);
+  t.fake.panels[1].setActive(true); // order: s2, s1, s3
+  t.fake.panels[1].dispose();
+  t.fake.pickScript.push(t.pickSid('s4'));
+  await t.tabs.open();
+  assert.equal(t.fake.panels[3].created.show.viewColumn, 1);
+});
+
+test('placement: with no cc tab the picker host and the new tab open beside the active editor', async () => {
+  const t = setup();
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.tabs.open();
+  assert.equal(t.fake.panels[0].created.show.viewColumn, BESIDE);
+  const u = setup();
+  await u.tabs.openSession({ sessionId: 's1', rootSessionId: 's1' });
+  assert.equal(u.fake.panels[0].created.show.viewColumn, BESIDE);
+});
+
+test('placement: a side-bar request opens an unopened tree in the same column, and reveals an open tree in place', async () => {
+  const t = setup({ conductors: three });
+  await withTabs(t, [1, 3]);
+  await t.tabs.openSession({ sessionId: 's3', rootSessionId: 's3' });
+  assert.equal(t.fake.panels[2].created.show.viewColumn, 3);
+  const before = t.fake.panels.length;
+  await t.tabs.openSession({ sessionId: 's1', rootSessionId: 's1' });
+  assert.equal(t.fake.panels.length, before);
+  assert.equal(t.fake.panels[0].revealed, 1);
+  assert.deepEqual(t.fake.panels[0].revealArgs, []);
+});
+
+test('placement: from a cc tab button only visible cc tabs count; the palette follows the most recent regardless', async () => {
+  const t = setup({ conductors: three });
+  await withTabs(t, [1, 3]);
+  t.fake.panels[1].setVisible(false); // s2 (column 3) is the most recent but hidden
+  assert.equal((await pickThird(t, { fromCcTabButton: true })).created.show.viewColumn, 1);
+  const u = setup({ conductors: three });
+  await withTabs(u, [1, 3]);
+  u.fake.panels[1].setVisible(false);
+  assert.equal((await pickThird(u)).created.show.viewColumn, 3);
+});
+
+test('placement: the button on a visible unbound cc tab rebinds that tab in place', async () => {
+  const t = setup({ relay: (m) => (m.op === 'setChip' ? { ok: false, code: 'SESSION_NOT_LIVE' } : null) });
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.tabs.open();
+  t.tabs.onChip(chip);
+  await settle(); // s1's tab ended
+  t.fake.pickScript.push(t.pickSid('s2'));
+  await t.tabs.open({ fromCcTabButton: true });
+  assert.equal(t.fake.panels.length, 1);
+  assert.ok(t.fake.panels[0].webview.posted.some((m) => m.type === 'showDocument' && m.sessionId === 's2'));
+});
+
+test('placement: an unbound ready host in another group than the rule\'s is not bound; the pick opens in the rule\'s group and the host gets its notice back', async () => {
+  const t = setup({ conductors: three, relay: (m) => (m.op === 'setChip' && m.sid === 's1' ? { ok: false, code: 'SESSION_NOT_LIVE' } : null) });
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.tabs.open();
+  t.fake.panels[0].viewColumn = 1;
+  t.tabs.onChip(chip);
+  await settle(); // s1's tab ended: unbound, relay ready
+  assert.match(t.fake.panels[0].webview.html, /id="connect"/);
+  // A restored panel whose relay never loads is the most recent cc tab, in column 3: the rule's group.
+  const restored = t.fake.makePanel({ auto: false, viewColumn: 3 });
+  t.fake.panels.push(restored);
+  await t.tabs.serializer.deserializeWebviewPanel(restored, null);
+  t.fake.pickScript.push(t.pickSid('s3'));
+  await t.tabs.open();
+  const made = t.fake.panels.at(-1);
+  assert.notEqual(made, restored);
+  assert.equal(made.created.show.viewColumn, 3);
+  assert.ok(made.webview.posted.some((m) => m.type === 'showDocument' && m.sessionId === 's3'));
+  assert.match(t.fake.panels[0].webview.html, /id="connect"/, 'the host is back to its notice, still unbound');
+});
+
+test('the status bar falls back to the most recently active remaining tab on close, not the most recently created', async () => {
+  const t = setup({ conductors: three });
+  const bar = t.fake.statusBars[0];
+  for (const sid of ['s1', 's2', 's3']) { t.fake.pickScript.push(t.pickSid(sid)); await t.tabs.open(); }
+  t.fake.panels[0].setActive(true);
+  t.fake.panels[1].setActive(true); // order: s2, s1, s3
+  t.fake.panels[1].dispose();
+  assert.equal(bar.text, 'cc: Refactor auth');
+});

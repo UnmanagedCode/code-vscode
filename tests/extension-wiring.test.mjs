@@ -212,3 +212,23 @@ test('the side bar view is registered retained; its openSession opens a tab, and
   await settle();
   assert.deepEqual(view.webview.toCc().at(-1), { cc: 1, type: 'activeSession', sessionId: 's1' });
 });
+
+// Placement from the editor-title command's arguments: (resourceUri, {groupId}); a webview-panel resource marks a cc tab's button.
+test('the command from a cc tab button places by visible cc tabs; a file resource with a groupId or no arguments follows the most recent tab', async () => {
+  const run = async (args) => {
+    const t = boot();
+    t.fake.pickScript.push(t.pickSid('s1'));
+    await t.open();
+    t.fake.pickScript.push(t.pickSid('s2'));
+    await t.open();
+    t.fake.panels[0].viewColumn = 1;
+    t.fake.panels[1].viewColumn = 3;
+    t.fake.panels[1].setVisible(false); // the most recent is hidden
+    t.fake.pickScript.push((items) => items.find((i) => i.label === 'New conductor' && !i.sessionId) ?? items.find((i) => i.isNew));
+    await t.fake.commands.get('codeConductor.open')(...args);
+    return t.fake.panels[2]?.created.show.viewColumn;
+  };
+  assert.equal(await run([{ scheme: 'webview-panel' }, { groupId: 7 }]), 1);
+  assert.equal(await run([{ scheme: 'file' }, { groupId: 7 }]), 3);
+  assert.equal(await run([]), 3);
+});

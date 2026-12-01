@@ -67,11 +67,11 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
     const disposers = [];
     const stateListeners = [];
     const p = {
-      title: '', iconPath: null, visible, active, viewColumn, disposed: false, revealed: 0,
+      title: '', iconPath: null, visible, active, viewColumn, disposed: false, revealed: 0, revealArgs: [],
       webview: makeWebview(auto),
       onDidDispose: (fn) => { disposers.push(fn); },
       onDidChangeViewState: (fn) => { stateListeners.push(fn); },
-      reveal() { p.revealed += 1; },
+      reveal(...args) { p.revealed += 1; p.revealArgs = args; },
       dispose() { if (p.disposed) return; p.disposed = true; disposers.forEach((fn) => fn()); },
       setVisible(v) { p.visible = v; stateListeners.forEach((fn) => fn({ webviewPanel: p })); },
       setActive(v) { p.active = v; stateListeners.forEach((fn) => fn({ webviewPanel: p })); },
@@ -97,7 +97,7 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
     ColorThemeKind: { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 },
     Uri: { parse: (s) => s, joinPath: (...a) => a.join('/') },
     window: {
-      createWebviewPanel: (type, title, show, options) => { const p = makePanel(); p.created = { type, title, show, options }; panels.push(p); return p; },
+      createWebviewPanel: (type, title, show, options) => { const p = makePanel(typeof show.viewColumn === 'number' && show.viewColumn > 0 ? { viewColumn: show.viewColumn } : {}); p.created = { type, title, show, options }; panels.push(p); return p; },
       registerWebviewViewProvider: (id, provider, options) => { viewProviders.set(id, { provider, options }); return { dispose() {} }; },
       registerWebviewPanelSerializer: (type, s) => { serializers.set(type, s); return { dispose() {} }; },
       createStatusBarItem: () => { const b = { text: '', command: null, shown: false, show() { b.shown = true; }, dispose() {} }; statusBars.push(b); return b; },

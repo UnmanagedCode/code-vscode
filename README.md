@@ -5,7 +5,7 @@ A [cc](https://github.com/UnmanagedCode/code-conductor) plugin plus a VS Code ex
 ## What you get
 
 - A Code Conductor view in the activity bar: cc's side bar with the Conductors lens, live state, in VS Code's theme. One click on a session opens it in an editor tab.
-- `cc` editor tabs, one per session tree (a conductor and the sessions it conducts); split or drag them like any editor. A tab follows navigation inside it, and opening any session of a tree reveals that tree's tab and shows the session there. **cc: Open** (also the editor-title button and the status bar) shows a picker of the live conductors plus "New conductor": a conductor whose tree has a tab reveals and navigates that tab, any other opens in a new tab. Each tab reconnects to the session it last showed on reload.
+- `cc` editor tabs, one per session tree (a conductor and the sessions it conducts); split or drag them like any editor. A tab follows navigation inside it, and opening any session of a tree reveals that tree's tab and shows the session there. **cc: Open** (also the editor-title button, shown on file and cc tabs, and the status bar) shows a picker of the live conductors plus "New conductor": a conductor whose tree has a tab reveals and navigates that tab, any other opens in a new tab in the group of the most recently active cc tab, or beside the active editor when there is none. A side-bar click places a new tab the same way. Each tab reconnects to the session it last showed on reload.
 - Tabs follow VS Code's light/dark theme (high contrast included), live, with no reload; cc's own theme choice in a browser is not touched.
 - Select text in any editor and the chip `file.ts:12-18 (7 lines)` appears in the composer, with the selected code as its data. With nothing selected the chip names the active file (path only).
 - The chip goes to a tab only while it shows a top-level session; a tab showing a session a conductor conducts takes none, and catches up when it navigates back.
@@ -59,6 +59,7 @@ Not exercised in a real Remote window.
 - Desktop VS Code only; browser-hosted VS Code (vscode.dev, code-server) is untested and not admitted.
 - Chips reach only visible cc tabs. A tab shown later gets the chip it missed only if the editor that produced it is still visible and the tab didn't already get it. A cc tab in the same editor group as the file is therefore never caught up from it, and a chip cleared with × does not return on a switch.
 - After a reload, a session tree whose background tab has not been shown yet opens a second tab when picked; the stale tab closes when shown.
+- With cc tabs visible in several groups, the button on a cc tab opens the new tab in the group of the most recently active visible cc tab, because VS Code does not expose which group's button was clicked.
 - Only the primary selection of a multi-cursor selection is chipped; no path mapping for a remote cc.
 - A never-prompted conductor whose cc tab is closed, or hidden behind another tab at window reload, is reaped by cc after 60 s.
 - A file chip carries the path only; the conductor reads the saved file where cc runs.

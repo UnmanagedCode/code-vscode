@@ -48,7 +48,7 @@
         {
           "command": "codeConductor.open",
           "group": "navigation",
-          "when": "activeEditor == workbench.editors.files.textFileEditor || activeEditor == workbench.editors.textResourceEditor"
+          "when": "activeEditor == workbench.editors.files.textFileEditor || activeEditor == workbench.editors.textResourceEditor || activeWebviewPanelId == 'codeConductor.session'"
         }
       ]
     },
