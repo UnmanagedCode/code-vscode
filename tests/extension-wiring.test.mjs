@@ -189,3 +189,26 @@ test('a chip the visible tab already received is not rewritten on a switch', asy
   assert.equal(t.fake.requests('setChip').filter((m) => m.sid === 's2').length, 1);
   assert.equal(t.fake.requests('setChip').filter((m) => m.sid === 's1').length, 1);
 });
+
+// Invariants B2/B6 end to end: the registered side bar view opens a tab on openSession and is told the active session.
+test('the side bar view is registered retained; its openSession opens a tab, and activating a tab posts activeSession to the view', async () => {
+  const t = boot();
+  const { provider, options } = t.fake.viewProviders.get('codeConductor.sidebar');
+  assert.equal(options.webviewOptions.retainContextWhenHidden, true);
+  const view = t.fake.makeWebviewView();
+  provider.resolveWebviewView(view);
+  await settle();
+  assert.match(view.webview.html, /view=sidebar/);
+  view.webview.ccLoad();
+  assert.deepEqual(view.webview.toCc(), [{ cc: 1, type: 'activeSession', sessionId: null }]);
+
+  view.webview.ccMessage({ cc: 1, type: 'openSession', sessionId: 'w1', rootSessionId: 's1' });
+  await settle();
+  assert.equal(t.fake.panels.length, 1);
+  assert.match(t.fake.panels[0].webview.html, /focus=w1/);
+  assert.deepEqual(view.webview.toCc().at(-1), { cc: 1, type: 'activeSession', sessionId: 'w1' });
+
+  t.fake.panels[0].webview.ccMessage({ cc: 1, type: 'sessionShown', sessionId: 's1', rootSessionId: 's1' });
+  await settle();
+  assert.deepEqual(view.webview.toCc().at(-1), { cc: 1, type: 'activeSession', sessionId: 's1' });
+});

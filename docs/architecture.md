@@ -1,11 +1,13 @@
 # Architecture
 
 ```
-VS Code extension host                   webview panels (one editor tab per session)               cc
+VS Code extension host                   webview panels (one editor tab per session tree)          cc
  proxy (127.0.0.1:<port>) ◄─────────────── iframe  cc document ─► /plugins/code-vscode/?focus=<sid>   (framing policy set here;
   │  └─ HTTP + WebSocket, rewritten ──────► iframe  relay (hidden) ─► /plugins/code-vscode/relay ─► cc REST   cc and plugins unchanged)
  tabs ─┬─ tab+view ─ postMessage ─► webview.js        plugin views nested in cc's document load through the same proxy origin
        └─ tab+view ─ postMessage ─► webview.js
+ sidebar ─ channel ─ postMessage ─► webview.js ─► iframe  cc side bar page ─► /plugins/code-vscode/?view=sidebar&…   (activity-bar WebviewView)
+ sidebar.openSession ─► tabs.openSession;  tabs.onActiveSession ─► sidebar.setActive
  chipSync ─► tabs.onChip ─► visible tabs' chipWriter ─► (chip writes)
 ```
 
@@ -22,14 +24,19 @@ VS Code extension host                   webview panels (one editor tab per sess
 | `extension/src/proxy.js` | `createProxy` (listen, port policy, HTTP and WebSocket forwarding, `admit`, `close`), `createProxies` (one proxy per cc origin, `dispose`), `preferredPortFor` |
 | `extension/src/proxyHeaders.js` | pure header policy: `FRAME_ANCESTOR_SOURCES`, `hostAdmitted`, `upstreamRequestHeaders`, `clientResponseHeaders`, `serializeResponseHead` |
 | `extension/src/extension.js` | wiring only: `activate(context, vscode)` builds the chip source, the proxies and the registry, registers the serializer and `codeConductor.open`; disposing the subscriptions closes the proxies |
-| `extension/src/tabs.js` | registry of tabs (`all`, `bySid`), the picker flow (`open`), the serializer, chip fan-out (`onChip`, `pushTo`), the status bar |
-| `extension/src/tab.js` | one tab's session lifecycle: start/bind, relay readiness (`RELAY_READY_TIMEOUT_MS`), states, `unbind`, chip results |
-| `extension/src/view.js`, `media/webview.js` | one panel's channel (`createTabView`: ready flag, pending requests, render, visibility), `createPanel`, webview HTML and CSP, message routing; `webview.js` persists the session as webview state |
+| `extension/src/ccContract.js` | the cc embedding contract (version 1) as the host sees it: `encode`, `decode`, `isTopLevel`, `sidebarParams`; the only module with its spellings |
+| `extension/src/tabs.js` | registry of tabs (`all`, `byRoot`), the picker flow (`open`), `openSession`, report handling, the serializer, chip fan-out (`onChip`, `pushTo`, `eligible`), `onActiveSession`, the status bar |
+| `extension/src/tab.js` | one tab's lifecycle: start/bind, `navigate`, `onCcLoad`, `onShown`, relay readiness (`RELAY_READY_TIMEOUT_MS`), states, `unbind`, chip results |
+| `extension/src/webviewChannel.js` | the channel to one webview (tab panel or side bar view): `renderHtml` and CSP, ready flag, pending requests, `load` / `showMessage` / `setDocument`, `toCc`, `saveState`, events `ready`, `connect`, `ccLoad`, `cc` |
+| `extension/src/view.js` | `createPanel`, `createTabView`: the channel plus a panel's title, icon, visibility, column, reveal |
+| `extension/src/sidebar.js` | the activity-bar `WebviewView` provider: `createSidebar` (`VIEW_ID`, `provider`, `setActive`), connect / retry, `openSession` in, `activeSession` out |
+| `extension/media/webview.js` | the page script: a contract-free pipe between the extension and the cc and relay frames; sets frame `src` from `data-src` after installing its listeners; persists the webview state |
+| `extension/media/cc-activitybar.svg` | cc's `web/public/icon.svg` without its background rect (an activity-bar icon is drawn as a mask, so it must be transparent); re-copy when cc's icon changes |
 | `extension/media/cc-icon.png`, `cc-light.png`, `cc-dark.png` | copies of cc's `web/public/icon-512.png` (Extensions list, manifest `icon`), `favicon-32.png` (light themes) and `favicon-32-dark.png` (dark themes) (tab `iconPath` and the cc: Open button); re-copy when cc's icon changes |
 | `extension/src/theme.js` | `themeOf` / `currentTheme`: VS Code's `ColorThemeKind` → `'dark'` \| `'light'` (high contrast maps to its own side) |
 | `extension/src/chipSync.js`, `chipShape.js` | the chip source: editor events → debounced chips (each carries a `seq`), `refresh()`, `latestShown(column)` (catch-up source); editor state → `{kind, title, data}` |
 | `extension/src/chipWriter.js` | one session's write queue: one write in flight, newest pending wins, file-chip dedupe, the last received `seq` (`has`) |
-| `extension/src/picker.js`, `endpoints.js`, `migrations.js` | picker items and prompt; relay/document URLs from the proxy's origin plus `serverUrl`'s path, the proxy's URL passed through `asExternalUri` only on the workspace side; legacy-state migration |
+| `extension/src/picker.js`, `endpoints.js`, `migrations.js` | picker items and prompt; relay, document and side bar URLs from the proxy's origin plus `serverUrl`'s path, the proxy's URL passed through `asExternalUri` only on the workspace side; legacy-state migration (`takeLegacySessionId`) and panel-state upgrade (`upgradePanelState`) |
 
 ## Why the proxy
 
@@ -60,7 +67,7 @@ The same injection point carries the theme shim, ahead of cc's own pre-paint scr
 - The plugin no longer widens framing: at cc's own origin its pages are framable only by cc.
 - The embedded cc runs under cc's own `--ui` mode; `?focus` grants no control.
 - The shim accepts theme messages only from `window.parent` with a `vscode-webview://` origin; it never writes storage.
-- The relay accepts parent messages only from a `vscode-webview:` origin; the outer webview accepts relay messages only from the relay frame at the proxy's origin and ignores the cc frame.
+- The relay accepts parent messages only from a `vscode-webview:` origin; the outer webview accepts relay messages only from the relay frame at the proxy's origin, and forwards a cc-frame message only from that frame's window on that origin, never acting on it; the extension decodes it strictly per receiver (`ccContract.js`).
 
 ## Tests (`npm test`)
 
@@ -71,20 +78,26 @@ The same injection point carries the theme shim, ahead of cc's own pre-paint scr
 - `tests/embed-theme.test.mjs` runs the shim against a fake window; `tests/theme.test.mjs` pins the theme-kind mapping; `tests/fakes/vscode.mjs` has `ColorThemeKind`, `activeColorTheme` and `fireColorTheme`.
 - `tests/real-cc-theme.smoke.test.mjs` (`RUN_REAL_CC=1`; a missing `CC_URL` or `CHROME_BIN` fails, not skips) drives a headless Chromium through `tests/support/cdp.mjs` against a scratch cc: it probes cc's storage key, then checks first paint, no flip, no change to any localStorage item at load or on the live switch, and the origin check. It posts a synthetic `MessageEvent` because a real `vscode-webview:` parent exists only inside VS Code.
 - `tests/makefile.test.mjs` runs the real `Makefile` (`make -f <repo>/Makefile -C <tmp>`) on a temp fixture holding a copy of `extension/package.json`, with a PATH of only `sed` plus stub `code`/`node`/`npm` scripts that log their argv; it pins the sed-read `.vsix` name against `JSON.parse`, the node-free install path, and that with node/npm `install` still builds first.
+- `tests/real-cc-embed.smoke.test.mjs` (`RUN_REAL_CC=1`; a missing `CC_URL` or `CHROME_BIN` fails) renders the real webview document and `webview.js` in a headless Chromium as a cross-origin, non-opaque parent on its own loopback port, in front of the real proxy and a scratch cc. The proxy admits only `vscode-webview:` / `vscode-file:` parents, so the test browser alone adds the host's origin to the proxy's responses (CDP `Fetch`, fulfilling each response with a widened `frame-ancestors`); the proxy's rules are unchanged. `tests/support/cdp.mjs` reaches the frames (`trackFrames`, `frameEvaluate`). The test browser runs with `--disable-features=LocalNetworkAccessChecks`: otherwise Chromium blocks cc's WebSocket from the page framed by a host on another loopback origin, and cc never reports a session. The theme shim accepts only a `vscode-webview://` parent, so the live theme switch is a message synthesised inside the cc frame, as in the theme smoke test. It checks `sessionShown` delivery, `showSession` answered and not answered for an unknown session, a wrong version or origin ignored, the side bar page without theme toggle or lens tabs, and a Conduct click posting `openSession`.
+- Not automatable: whether VS Code's own `vscode-webview://` origin is non-opaque in the cc page's `location.ancestorOrigins`, which decides whether cc sends `openSession` / `sessionShown`. Check it in desktop VS Code: the side bar shows Conductors only, a click opens a tab, in-tab navigation moves the side bar highlight, Conduct opens a tab that survives 90 s, a window reload reopens the last-shown session, and a stopped cc shows Connect that recovers.
 - `tests/webview-layout.browser.test.mjs` (needs no cc; skipped without `CHROME_BIN`, but with `RUN_REAL_CC=1` a missing `CHROME_BIN` fails) renders the real `renderHtml` document in headless Chromium with VS Code's default webview styles and a stub cc frame, and asserts neither document overflows and the cc frame fills the tab across a size sweep.
 - VS Code itself is not automated; the end-to-end check is manual in desktop VS Code.
 
 ## Tab lifecycle
 
-- A tab is **bound** when it has a session (`tab.sid`, and an entry in `tabs`' `bySid`) and **unbound** otherwise (the transient picker host, a restored panel with no state, an ended tab). Invariant: at most one tab per session; every bind goes through `bindTab`, which reveals the existing tab instead of binding a second.
-- Creation: the picker's `openNew` creates a panel bound from its first render (`documentUrl` and `sessionId` in the first `load`), so its webview state names the session from the start. Binding an unbound tab uses its loaded relay: `setDocument(url, sid)` posts `showDocument`, and `webview.js` stores the session.
+- A tab is **bound** when it has a tree (`tab.root`, and an entry in `tabs`' `byRoot`) and **unbound** otherwise (the transient picker host, a restored panel with no state, an ended tab). `tab.sid` is the session of that tree the cc frame shows. Invariant: at most one tab per tree; every claim goes through `claim`, and a bind reveals the existing tab instead of binding a second.
+- Following: the cc frame reports `sessionShown`; `tabs` decodes it (ignored for an unbound tab). Same tree → `tab.onShown` (new `sid`, state saved with `saveState`). A tree another tab owns → that owner is revealed and navigated, and the reporting tab is disposed (the existing owner wins, as on restore). A new unowned tree → the tab is re-keyed (`claim`), its chip writer restarts, and it is pushed the current chip.
+- Navigating: `tab.navigate(sid)` never waits. After a `ccLoad` it posts `showSession` at once; before, it queues the request for the next load. `tab.sid` changes only on a report, so a `showSession` cc ignores (unknown session) leaves the tab as it was. Every `ccLoad` re-sends `showSession` for the queued session, else the last reported one. A report that precedes a reloaded page's own `ccLoad` wins over the re-send.
+- Eligibility: `eligible(tab)` is a tab on a top-level session (`isTopLevel`); chips (`onChip`, `pushTo`, `catchUp`) require it on top of visibility, and writes target `tab.root`. Becoming eligible within the same tree (navigating back) runs `catchUp` (not forced, seq-gated).
+- Active session: `refreshActive` (run wherever the status bar refreshes, coalesced to the end of the turn) reports the last-active tab's `sid`, `null` with none, to `onActiveSession` listeners; `extension.js` forwards it to `sidebar.setActive`.
+- Creation: the picker's and the side bar's `openNew` create a panel bound from its first render (`documentUrl`, `sessionId` and `rootSessionId` in the first `load`), so its webview state names session and tree from the start; the tree is claimed synchronously, so two fast `openSession` requests make one tab. Binding an unbound tab uses its loaded relay: `setDocument(url, {sessionId, rootSessionId})` posts `showDocument`, and `webview.js` stores both.
 - Picker host: the `target` tab, else the last-active ready tab, else any ready tab, else a new transient tab. A host without a loaded relay loads one first. A transient host is disposed on cancel or failure; an unbound target gets its message page back.
 - Visibility: `view.isVisible()` reads `panel.visible` at the moment of use. A hidden → visible transition (tracked per tab in `adopt`) calls `catchUp`; any other view-state change only updates the last-active tab.
 - `view` emits `ready`, `connect`, `viewState` and `close`. On `close` the tab is disposed (its generation bumped so an in-flight start/bind abandons its steps, its writer disabled), removed from the registry, and the status bar recomputed. No chip is cleared: the relay is gone.
 - Ended: `SESSION_NOT_LIVE` from a chip write calls `tab.unbind('ended')`: writer disabled, session released, the page shows `Session ended.` with the button, and the re-render stores `sessionId: null` so a reload restores it unbound.
-- Restore (`tabs.serializer`): `state.sessionId` not yet bound → adopt and `tab.start(sid)`; already bound → dispose the restored panel; no `sessionId` → try the legacy migration, else adopt unbound. VS Code revives a hidden (background) tab only when it is first shown, so a never-prompted conductor in a tab hidden at reload can be reaped (the 60 s reap in `docs/protocol.md`); no API reveals it without making it the group's active editor.
+- Restore (`tabs.serializer`): the state is upgraded (`upgradePanelState`); its tree not yet owned → adopt and `tab.start(sid, root)`; already owned → dispose the restored panel; no `sessionId` key → try the legacy migration (a `{sessionId: null}` state is an unbound tab and leaves the legacy key) (the session is its own tree), else adopt unbound. VS Code revives a hidden (background) tab only when it is first shown, so a never-prompted conductor in a tab hidden at reload can be reaped (the 60 s reap in `docs/protocol.md`); no API reveals it without making it the group's active editor.
 
 ## On-disk state
 
-- Webview state per panel (`{sessionId}`), owned by VS Code, written by `media/webview.js`.
+- Webview state per panel (`{sessionId, rootSessionId}`), owned by VS Code, written by `media/webview.js`. `upgradePanelState` (`migrations.js`) gives a state with a session and no tree that session as its root (such a tab only ever showed a top-level conductor); a state already in the current shape, or unbound, is returned as it is. It runs at restore, the only point a panel's state exists.
 - `workspaceState` key `codeConductor.sessionId` belonged to the single-tab extension. Migration: `takeLegacySessionId` (`migrations.js`) runs when a restored panel has no `sessionId` in its state (the one pre-upgrade tab): it returns the stored id and deletes the key, so it applies once and later stateless restores are unbound. It runs at restore, not at startup, because a background panel's state is only available when VS Code revives it. A leftover key whose tab was closed before the upgrade is never read.

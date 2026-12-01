@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createFakeVscode } from './fakes/vscode.mjs';
-const { VIEW_TYPE, createTabView } = createRequire(import.meta.url)('../extension/src/view.js');
+const require = createRequire(import.meta.url);
+const { VIEW_TYPE, createTabView } = require('../extension/src/view.js');
+const { VIEW_ID } = require('../extension/src/sidebar.js');
 const manifest = JSON.parse(readFileSync(new URL('../extension/package.json', import.meta.url), 'utf8'));
 
 test('the tab can be restored: activation includes onWebviewPanel for the view type', () => {
@@ -38,6 +40,7 @@ test('every command the extension registers is contributed', () => {
 test('every icon path in the manifest resolves to a file in extension/', () => {
   const paths = [manifest.icon];
   for (const c of manifest.contributes.commands) if (c.icon) paths.push(c.icon.light, c.icon.dark);
+  for (const c of manifest.contributes.viewsContainers.activitybar) paths.push(c.icon);
   assert.ok(paths.length > 0);
   for (const path of paths) readFileSync(new URL(`../extension/${path}`, import.meta.url));
 });
@@ -69,4 +72,15 @@ test('contributed commands are exactly those registered', () => {
 
 test('the extension runs on the UI side when installed locally and falls back to the workspace side', () => {
   assert.deepEqual(manifest.extensionKind, ['ui', 'workspace']);
+});
+
+// Invariants B1/B10: the side bar is a webview view in its own activity-bar container, with a monochrome SVG icon (an activity-bar icon is a mask).
+test('the side bar view is contributed as a webview view with the id the provider registers, inside an activity-bar container whose icon is an SVG', () => {
+  const [container] = manifest.contributes.viewsContainers.activitybar;
+  const views = manifest.contributes.views[container.id];
+  assert.deepEqual(views.map((v) => [v.type, v.id]), [['webview', VIEW_ID]]);
+  assert.match(container.icon, /\.svg$/);
+  const svg = readFileSync(new URL(`../extension/${container.icon}`, import.meta.url), 'utf8');
+  assert.match(svg, /^<svg\b/);
+  assert.doesNotMatch(svg, /<rect width="512"/, 'no opaque background: the icon is drawn as a mask');
 });

@@ -1,0 +1,216 @@
+// The embedding contract against a scratch cc, through the real webview pipe (extension/media/webview.js), the real renderHtml
+// document, the extension's real proxy and its real ccContract:
+//   RUN_REAL_CC=1 CC_URL=http://127.0.0.1:<port> CHROME_BIN=<chromium binary> npm test
+// With RUN_REAL_CC=1 a missing CC_URL or CHROME_BIN fails instead of skipping. Run it against a scratch cc, never one you use.
+//
+// The host page stands in for a `vscode-webview://` parent: a cross-origin, non-opaque page on its own loopback port. Its origin
+// is not in the proxy's frame-ancestors, so the test browser (only) adds it to the proxy's responses through CDP Fetch; the
+// proxy's own rules are untouched. Headless Chromium cannot be a real `vscode-webview:` parent: whether cc accepts VS Code's own
+// origin is checked by hand (docs/architecture.md, "Tests").
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { createRelay } from '../plugin/relayCore.mjs';
+import { launchChrome } from './support/cdp.mjs';
+import { THEME_MESSAGE_TYPE } from '../plugin/embedTheme.mjs';
+
+const require = createRequire(import.meta.url);
+const { createProxy } = require('../extension/src/proxy.js');
+const { renderHtml } = require('../extension/src/webviewChannel.js');
+const { endpoints } = require('../extension/src/endpoints.js');
+const { encode, decode } = require('../extension/src/ccContract.js');
+
+const skip = process.env.RUN_REAL_CC === '1' ? false : 'set RUN_REAL_CC=1, CC_URL and CHROME_BIN to run against a scratch cc';
+const cc = (process.env.CC_URL ?? '').replace(/\/+$/, '');
+// How long a message cc must not answer is waited for; positive answers are waited for up to ANSWER_MS.
+const ANSWER_MS = 8000;
+const SILENCE_MS = 600;
+
+// Selectors this test depends on in cc's side bar page (everything else is the contract's own behaviour):
+//   - the theme toggle is the one probed by real-cc-theme.smoke.test.mjs: button[aria-label="Dark theme" | "Light theme"];
+//   - the Conduct action is a <button> whose text is "Conduct" followed by its caption "new conductor" (no aria-label);
+//   - the lens tabs: the side bar page has no element with role="tablist" (the contract: one lens means no lens tabs).
+const THEME_TOGGLE = 'button[aria-label="Dark theme"], button[aria-label="Light theme"]';
+const LENS_TABS = '[role="tablist"]';
+const CLICK_CONDUCT = `(() => {
+  const b = [...document.querySelectorAll('button')].find((x) => /^conduct\\s*(new conductor)?$/i.test((x.textContent ?? '').trim()));
+  if (!b) return false;
+  b.click();
+  return true;
+})()`;
+
+let proxy;
+let hostServer;
+let hostOrigin;
+let browser;
+let relayCall;
+let urls;
+let webviewScript;
+// The per-render secret the extension would put in the page; the test posts commands to webview.js with it.
+const TOKEN = 'smoke-token';
+
+/** The extension's own endpoints(), pointed at the proxy in front of the scratch cc. */
+async function realEndpoints() {
+  const vscode = { ExtensionKind: { UI: 1, Workspace: 2 } };
+  return endpoints({ vscode, getServerUrl: () => cc, getTheme: () => 'dark', extensionKind: vscode.ExtensionKind.UI, proxies: { for: async () => ({ url: proxy.url, admit() {} }) } });
+}
+
+function realRelay() {
+  const parent = {};
+  const replies = [];
+  parent.postMessage = (msg) => replies.push(msg);
+  const relay = createRelay({ fetch: (path, init) => fetch(proxy.url + path, init), root: '', parent });
+  let n = 0;
+  return async (op, args = {}) => {
+    const reqId = String(++n);
+    await relay.onMessage({ source: parent, origin: 'vscode-webview://smoke', data: { reqId, op, ...args } });
+    return replies.find((r) => r.reqId === reqId);
+  };
+}
+
+// A stub for acquireVsCodeApi: records what webview.js posts to the extension, and keeps the state it sets.
+const STUB = `window.__posted = []; window.__state = null;
+window.acquireVsCodeApi = () => ({ postMessage: (m) => window.__posted.push(JSON.parse(JSON.stringify(m))), setState: (s) => { window.__state = s; } });`;
+
+before(async () => {
+  if (skip) return;
+  if (!process.env.CC_URL) throw new Error('CC_URL is not set: point it at a scratch cc with the code-vscode plugin enabled');
+  if (!process.env.CHROME_BIN) throw new Error('CHROME_BIN is not set: point it at a Chromium or chromium-headless-shell binary');
+  proxy = await createProxy({ upstream: new URL(cc).origin, preferredPort: null });
+  urls = await realEndpoints();
+  relayCall = realRelay();
+  webviewScript = await readFile(new URL('../extension/media/webview.js', import.meta.url), 'utf8');
+  hostServer = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const send = (type, body) => { res.setHeader('content-type', type); res.end(body); };
+    if (url.pathname === '/host') {
+      // The document the extension renders, with the stub script ahead of webview.js.
+      const doc = renderHtml({
+        nonce: 'n', token: TOKEN, cspSource: hostOrigin, scriptUri: `${hostOrigin}/webview.js`, theme: 'dark',
+        ccOrigin: urls.ccOrigin, relayUrl: urls.relayUrl, documentUrl: url.searchParams.get('kind') === 'sidebar' ? urls.sidebarUrl : urls.documentUrl(url.searchParams.get('sid')),
+        sessionId: url.searchParams.get('sid'), rootSessionId: url.searchParams.get('sid'),
+      });
+      send('text/html', doc.replace('<script nonce="n"', `<script nonce="n" src="${hostOrigin}/stub.js"></script><script nonce="n"`));
+    } else if (url.pathname === '/stub.js') send('text/javascript', STUB);
+    else if (url.pathname === '/webview.js') send('text/javascript', webviewScript);
+    else { res.statusCode = 404; send('text/plain', ''); }
+  });
+  await new Promise((r) => hostServer.listen(0, '127.0.0.1', r));
+  hostOrigin = `http://127.0.0.1:${hostServer.address().port}`;
+
+  // The host page and cc are two loopback origins; Chromium's local-network-access check would block cc's WebSocket from the framed page.
+  browser = await launchChrome(process.env.CHROME_BIN, ['--disable-features=LocalNetworkAccessChecks']);
+  // The proxy admits only vscode-webview: / vscode-file: parents; in this browser the host page's origin is admitted too.
+  const admit = async (sessionId) => browser.send('Fetch.enable', { patterns: [{ urlPattern: `${proxy.url}/*`, requestStage: 'Response' }] }, sessionId);
+  // Headers are changed by fulfilling the response with its own body: a continueResponse with new headers does not change what
+  // Chromium enforces for frame-ancestors.
+  browser.onEvent((m) => {
+    if (m.method !== 'Fetch.requestPaused') return;
+    const { requestId, responseHeaders = [], responseStatusCode } = m.params;
+    const send = (method, params) => browser.send(method, { requestId, ...params }, m.sessionId);
+    if (responseStatusCode === undefined) { send('Fetch.continueRequest').catch(() => {}); return; }
+    const hasPolicy = responseHeaders.some((h) => /^content-security-policy$/i.test(h.name));
+    const widened = responseHeaders.map((h) => (/^content-security-policy$/i.test(h.name) ? { name: h.name, value: h.value.replace(/frame-ancestors[^;]*/, `$& ${hostOrigin}`) } : h));
+    const pass = () => send('Fetch.continueResponse').catch(() => {});
+    if (!hasPolicy) { void pass(); return; }
+    send('Fetch.getResponseBody')
+      .then(({ body, base64Encoded }) => send('Fetch.fulfillRequest', { responseCode: responseStatusCode, responseHeaders: widened, body: base64Encoded ? body : Buffer.from(body).toString('base64') }))
+      .catch(pass);
+  });
+  await admit();
+  await browser.trackFrames(admit);
+});
+
+after(async () => {
+  await browser?.close();
+  await new Promise((r) => (hostServer ? hostServer.close(r) : r()));
+  await proxy?.close();
+});
+
+const posted = () => browser.evaluate('window.__posted');
+const clearPosted = () => browser.evaluate('window.__posted.length = 0');
+const ccMessages = async () => (await posted()).filter((m) => m.type === 'ccMessage').map((m) => m.data);
+const toCc = (data) => browser.evaluate(`window.postMessage(${JSON.stringify({ type: 'toCc', data, token: TOKEN })}, '*')`);
+const FRAME = () => `${urls.ccOrigin}/plugins/code-vscode/`;
+
+async function open(search) {
+  await browser.navigate(`${hostOrigin}/host?${search}`);
+  await browser.waitFor(`window.__posted.some((m) => m.type === 'ccLoad')`, ANSWER_MS);
+}
+async function conductor() {
+  const made = await relayCall('newConductor');
+  assert.equal(made.ok, true, JSON.stringify(made));
+  return made.value.sessionId;
+}
+/** Waits up to `ms` for a cc message that decodes as one of `types`; null when none came. */
+async function awaitDecoded(types, ms) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const found = (await ccMessages()).map((d) => decode(d, types)).find(Boolean);
+    if (found) return found;
+    if (Date.now() > end) return null;
+    await browser.sleep(50);
+  }
+}
+
+test('CC_URL and CHROME_BIN name a scratch cc and a browser', { skip }, () => {
+  assert.ok(process.env.CC_URL && process.env.CHROME_BIN);
+});
+
+// Invariant: a cross-origin parent receives cc's messages through the pipe, and our spellings match cc's.
+test('the focus page reports its session as sessionShown with itself as root', { skip }, async () => {
+  const sid = await conductor();
+  await open(`kind=focus&sid=${encodeURIComponent(sid)}`);
+  const shown = await awaitDecoded(['sessionShown'], ANSWER_MS);
+  assert.deepEqual(shown, { type: 'sessionShown', sessionId: sid, rootSessionId: sid });
+});
+
+// Invariants: showSession is answered (so navigate can rely on the report) and an unknown session is not (so nothing waits on one).
+test('showSession for the shown session is reported again; for an unknown well-formed id nothing is', { skip }, async () => {
+  const sid = await conductor();
+  await open(`kind=focus&sid=${encodeURIComponent(sid)}`);
+  assert.ok(await awaitDecoded(['sessionShown'], ANSWER_MS));
+  await clearPosted();
+  await toCc(encode('showSession', { sessionId: sid }));
+  assert.deepEqual(await awaitDecoded(['sessionShown'], ANSWER_MS), { type: 'sessionShown', sessionId: sid, rootSessionId: sid });
+  await clearPosted();
+  await toCc(encode('showSession', { sessionId: 'no-such-session-0000' }));
+  assert.equal(await awaitDecoded(['sessionShown'], SILENCE_MS), null);
+});
+
+// Invariant: message trust on cc's side: another version, or another origin, is not acted on.
+test('cc does not act on a showSession of another version or from another origin', { skip }, async () => {
+  const sid = await conductor();
+  await open(`kind=focus&sid=${encodeURIComponent(sid)}`);
+  assert.ok(await awaitDecoded(['sessionShown'], ANSWER_MS));
+  // positive control: the same message with the right version and origin is answered
+  await clearPosted();
+  await toCc(encode('showSession', { sessionId: sid }));
+  assert.ok(await awaitDecoded(['sessionShown'], ANSWER_MS));
+  await clearPosted();
+  await toCc({ ...encode('showSession', { sessionId: sid }), cc: 2 });
+  assert.equal(await awaitDecoded(['sessionShown'], SILENCE_MS), null, 'wrong version');
+  await browser.frameEvaluate(FRAME(), `dispatchEvent(new MessageEvent('message', { data: ${JSON.stringify(encode('showSession', { sessionId: sid }))}, origin: 'https://evil.example', source: window.parent }))`);
+  assert.equal(await awaitDecoded(['sessionShown'], SILENCE_MS), null, 'wrong origin');
+});
+
+// Invariants B1/B5: the side bar page shows only what the host asks for, follows the host's theme, and hands over a Conduct.
+test('the side bar page has no theme toggle and no lens tabs, takes the shim\'s theme, and Conduct posts an openSession', { skip }, async () => {
+  await open('kind=sidebar');
+  await browser.frameWaitFor(FRAME(), `document.getElementById('root')?.childElementCount > 0`, ANSWER_MS);
+  assert.equal(await browser.frameEvaluate(FRAME(), `document.querySelector(${JSON.stringify(THEME_TOGGLE)}) === null`), true, 'theme toggle shown');
+  assert.equal(await browser.frameEvaluate(FRAME(), `document.querySelector(${JSON.stringify(LENS_TABS)}) === null`), true, 'lens tabs shown');
+  assert.equal(await browser.frameEvaluate(FRAME(), `document.documentElement.classList.contains('dark')`), true, 'dark theme from the shim');
+  // The shim accepts a theme only from a `vscode-webview://` parent, which this http host is not: as in the theme smoke test,
+  // the message is synthesised inside the cc frame.
+  await browser.frameEvaluate(FRAME(), `dispatchEvent(new MessageEvent('message', { data: { type: ${JSON.stringify(THEME_MESSAGE_TYPE)}, theme: 'light' }, origin: 'vscode-webview://smoke', source: window.parent }))`);
+  await browser.frameWaitFor(FRAME(), `!document.documentElement.classList.contains('dark')`, 3000);
+
+  await clearPosted();
+  await browser.frameWaitFor(FRAME(), CLICK_CONDUCT, ANSWER_MS).catch(() => { throw new Error("cc's Conduct button not found in the side bar page; update CLICK_CONDUCT"); });
+  const opened = await awaitDecoded(['openSession'], ANSWER_MS);
+  assert.ok(opened, 'no openSession after Conduct');
+  assert.equal(opened.sessionId, opened.rootSessionId, 'a new conductor is its own root');
+});

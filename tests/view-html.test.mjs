@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-const { renderHtml } = createRequire(import.meta.url)('../extension/src/view.js');
+const { renderHtml } = createRequire(import.meta.url)('../extension/src/webviewChannel.js');
 
 const base = { nonce: 'N0NCE', cspSource: 'vscode-resource:', scriptUri: 'vscode-resource:/media/webview.js' };
 const csp = (html) => /Content-Security-Policy" content="([^"]*)"/.exec(html)[1];
@@ -18,7 +18,8 @@ test('frames are allowed only from cc\'s origin and scripts only with the nonce'
 test('the relay frame is hidden and the cc frame loads the document when given one', () => {
   const html = renderHtml({ ...base, ccOrigin: 'http://h', relayUrl: 'http://h/r', documentUrl: 'http://h/plugins/code-vscode/?focus=s1' });
   assert.match(html, /<iframe id="relay"[^>]* hidden>/);
-  assert.match(html, /<iframe id="cc" src="http:\/\/h\/plugins\/code-vscode\/\?focus=s1"/);
+  assert.match(html, /<iframe id="cc" data-src="http:\/\/h\/plugins\/code-vscode\/\?focus=s1"/);
+  assert.doesNotMatch(html, /<iframe[^>]* src=/); // webview.js sets src after its listeners are installed
 });
 
 test('without a connection no frame is allowed and the message carries a Connect button', () => {
@@ -43,4 +44,14 @@ test('renderHtml puts the session id on body as data-session-id, empty when unbo
 test('renderHtml puts the theme on body as data-theme, escaped', () => {
   assert.match(renderHtml({ ...base, ccOrigin: 'http://h', relayUrl: 'http://h/r', theme: 'dark' }), /<body[^>]* data-theme="dark"/);
   assert.match(renderHtml({ ...base, message: 'x', theme: 'a"b' }), /<body[^>]* data-theme="a&quot;b"/);
+});
+
+test('renderHtml puts the tree on body as data-root-session-id, empty when unbound', () => {
+  assert.match(renderHtml({ ...base, ccOrigin: 'http://h', relayUrl: 'http://h/r', sessionId: 'w', rootSessionId: 'r"1' }), /<body[^>]* data-root-session-id="r&quot;1"/);
+  assert.match(renderHtml({ ...base, message: 'x' }), /<body[^>]* data-root-session-id=""/);
+});
+
+// Invariant: the per-render token reaches the page's DOM (where only that page's own script can read it), escaped.
+test('renderHtml puts the token on body as data-token, escaped', () => {
+  assert.match(renderHtml({ ...base, message: 'x', token: 'a"b' }), /<body[^>]* data-token="a&quot;b"/);
 });

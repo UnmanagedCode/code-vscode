@@ -51,6 +51,24 @@
           "when": "activeEditor == workbench.editors.files.textFileEditor || activeEditor == workbench.editors.textResourceEditor"
         }
       ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "codeConductor",
+          "title": "Code Conductor",
+          "icon": "media/cc-activitybar.svg"
+        }
+      ]
+    },
+    "views": {
+      "codeConductor": [
+        {
+          "type": "webview",
+          "id": "codeConductor.sidebar",
+          "name": "Conductors"
+        }
+      ]
     }
   },
   "scripts": {

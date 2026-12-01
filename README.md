@@ -1,12 +1,14 @@
 # code-vscode
 
-A [cc](https://github.com/UnmanagedCode/code-conductor) plugin plus a VS Code extension. The extension shows cc conductor sessions in VS Code editor tabs, one session per tab; the live editor selection, or the active file when nothing is selected, becomes the context chip of the sessions in the visible tabs, so the next prompt carries what you were looking at.
+A [cc](https://github.com/UnmanagedCode/code-conductor) plugin plus a VS Code extension. The extension shows cc conductor sessions in VS Code editor tabs, one tab per session tree; the live editor selection, or the active file when nothing is selected, becomes the context chip of the sessions in the visible tabs, so the next prompt carries what you were looking at.
 
 ## What you get
 
-- `cc` editor tabs, each embedding one conductor without cc's sidebar; split or drag them like any editor. **cc: Open** (also the editor-title button and the status bar) shows a picker of the live conductors plus "New conductor": a session that already has a tab is revealed, any other opens in a new tab. Each tab reconnects to its own session on reload.
+- A Code Conductor view in the activity bar: cc's side bar with the Conductors lens, live state, in VS Code's theme. One click on a session opens it in an editor tab.
+- `cc` editor tabs, one per session tree (a conductor and the sessions it conducts); split or drag them like any editor. A tab follows navigation inside it, and opening any session of a tree reveals that tree's tab and shows the session there. **cc: Open** (also the editor-title button and the status bar) shows a picker of the live conductors plus "New conductor": a conductor whose tree has a tab reveals and navigates that tab, any other opens in a new tab. Each tab reconnects to the session it last showed on reload.
 - Tabs follow VS Code's light/dark theme (high contrast included), live, with no reload; cc's own theme choice in a browser is not touched.
 - Select text in any editor and the chip `file.ts:12-18 (7 lines)` appears in the composer, with the selected code as its data. With nothing selected the chip names the active file (path only).
+- The chip goes to a tab only while it shows a top-level session; a tab showing a session a conductor conducts takes none, and catches up when it navigates back.
 - A status bar item shows the last-active cc tab's state (`cc: <label>`, `no tab open`, `view-only (no chip)`, `session ended`, or an error code).
 
 The extension runs a loopback reverse proxy to cc, and the tabs load cc through it, so plugin views (code-editor, code-terminal, …) open inside the tab. Details: [docs/features.md](docs/features.md).
@@ -56,7 +58,7 @@ Not exercised in a real Remote window.
 - The tab's cc runs at the proxy's `http://127.0.0.1:<port>`, not at `serverUrl`'s origin, so its browser storage (composer drafts, cc UI preferences, session stash, service worker, plugins' own storage) is separate from a browser cc at `serverUrl`, from other workspaces' tabs and from empty windows. The port is stable per workspace while it is free, so drafts survive a window reload there; in an empty window, or after the port fell back to a free one (the same workspace open in two windows), they do not. Tab state saved under the old `serverUrl` origin is lost once on upgrade.
 - Desktop VS Code only; browser-hosted VS Code (vscode.dev, code-server) is untested and not admitted.
 - Chips reach only visible cc tabs. A tab shown later gets the chip it missed only if the editor that produced it is still visible and the tab didn't already get it. A cc tab in the same editor group as the file is therefore never caught up from it, and a chip cleared with × does not return on a switch.
-- After a reload, a session whose background tab has not been shown yet opens a second tab when picked; the stale tab closes when shown.
+- After a reload, a session tree whose background tab has not been shown yet opens a second tab when picked; the stale tab closes when shown.
 - Only the primary selection of a multi-cursor selection is chipped; no path mapping for a remote cc.
 - A never-prompted conductor whose cc tab is closed, or hidden behind another tab at window reload, is reaped by cc after 60 s.
 - A file chip carries the path only; the conductor reads the saved file where cc runs.
@@ -77,6 +79,6 @@ Run from the repo root; needs `make`, node and npm, except `make install` with a
 | `make install` | with node/npm: `package`, then `code --install-extension` on that `.vsix`; without: installs the existing `.vsix`, failing with a message if it's missing. Fails with a message if `code` isn't on PATH |
 | `make clean` | removes the built `extension/code-vscode-*.vsix` files |
 
-- `RUN_REAL_CC=1 CC_URL=http://127.0.0.1:<port> CHROME_BIN=<chromium binary> npm test` — adds the smoke tests (`CHROME_BIN` is a Chromium or chromium-headless-shell binary). With `RUN_REAL_CC=1` a missing `CC_URL` (both smoke tests) or `CHROME_BIN` (the theme test and the webview layout test) fails instead of skipping. Runs against a scratch cc (`npm run start:isolated` in a cc checkout) with the plugin enabled. Never point it at a cc you use.
+- `RUN_REAL_CC=1 CC_URL=http://127.0.0.1:<port> CHROME_BIN=<chromium binary> npm test` — adds the smoke tests (`CHROME_BIN` is a Chromium or chromium-headless-shell binary). With `RUN_REAL_CC=1` a missing `CC_URL` (all smoke tests) or `CHROME_BIN` (the theme and embedding tests and the webview layout test) fails instead of skipping. Runs against a scratch cc (`npm run start:isolated` in a cc checkout) with the plugin enabled. Never point it at a cc you use.
 - `CHROME_BIN=<chromium binary> npm test` alone also runs the webview layout test (it needs no cc); it skips when `CHROME_BIN` is unset, unless `RUN_REAL_CC=1` is set, which makes it fail.
 - Internals: [docs/architecture.md](docs/architecture.md); contracts: [docs/protocol.md](docs/protocol.md).

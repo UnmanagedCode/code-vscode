@@ -1,6 +1,8 @@
 'use strict';
 // Where cc is, as the webview reaches it: through the extension's loopback proxy (proxy.js).
 
+const { sidebarParams } = require('./ccContract');
+
 const PLUGIN_PATH = 'plugins/code-vscode/';
 
 /**
@@ -24,6 +26,8 @@ async function endpoints({ vscode, getServerUrl, getTheme, extensionKind, proxie
   return {
     serverUrl: url,
     ccOrigin: origin,
+    // cc's side bar page (the plugin serves cc's document for any query), themed like the tabs.
+    sidebarUrl: `${new URL(PLUGIN_PATH, base).toString()}?${new URLSearchParams({ ...Object.fromEntries(sidebarParams()), theme: getTheme() })}`,
     relayUrl: new URL(`${PLUGIN_PATH}relay`, base).toString(),
     documentUrl: (sid) => `${new URL(PLUGIN_PATH, base).toString()}?focus=${encodeURIComponent(sid)}&theme=${getTheme()}`,
   };
