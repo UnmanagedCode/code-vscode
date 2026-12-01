@@ -839,6 +839,23 @@ test('placement: a host whose session ends during the pick, already in the rule\
   assert.equal(shown(), 1, 'the host was rebound to the pick');
 });
 
+test('placement: Connect on an ended tab rebinds that tab in place even when it is not in the most recent tab\'s group', async () => {
+  const t = setup({ conductors: three, relay: (m) => (m.op === 'setChip' && m.sid === 's1' ? { ok: false, code: 'SESSION_NOT_LIVE' } : null) });
+  await withTabs(t, [1, 3]); // s1 in column 1 (older), s2 in column 3 (most recent)
+  const [ended] = t.fake.panels;
+  t.tabs.onChip(chip);
+  await settle();
+  assert.match(ended.webview.html, /id="connect"/);
+  const count = t.fake.panels.length;
+
+  t.fake.pickScript.push(t.pickSid('s3'));
+  ended.webview.handler({ type: 'connect' });
+  await settle();
+
+  assert.equal(t.fake.panels.length, count, 'no new tab');
+  assert.ok(ended.webview.posted.some((m) => m.type === 'showDocument' && m.sessionId === 's3'));
+});
+
 test('placement: from a cc tab button the most recent visible tab is the one clicked, however recent a hidden unbound tab is', async () => {
   const t = setup({ conductors: three });
   t.fake.pickScript.push(t.pickSid('s1'));
