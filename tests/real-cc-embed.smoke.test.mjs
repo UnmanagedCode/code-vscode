@@ -14,6 +14,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createRelay } from '../plugin/relayCore.mjs';
 import { launchChrome } from './support/cdp.mjs';
+import { THEME_MESSAGE_TYPE } from '../plugin/embedTheme.mjs';
 
 const require = createRequire(import.meta.url);
 const { createProxy } = require('../extension/src/proxy.js');
@@ -27,14 +28,14 @@ const cc = (process.env.CC_URL ?? '').replace(/\/+$/, '');
 const ANSWER_MS = 8000;
 const SILENCE_MS = 600;
 
-// Selectors this test has to assume about cc's side bar page (everything else is the contract's own behaviour):
+// Selectors this test depends on in cc's side bar page (everything else is the contract's own behaviour):
 //   - the theme toggle is the one probed by real-cc-theme.smoke.test.mjs: button[aria-label="Dark theme" | "Light theme"];
-//   - the Conduct action is a <button> whose text or aria-label is "Conduct" (case-insensitive, possibly with a leading "+").
-// The lens tabs are asserted through the contract's behaviour: the side bar page has no element with role="tablist".
+//   - the Conduct action is a <button> whose text is "Conduct" followed by its caption "new conductor" (no aria-label);
+//   - the lens tabs: the side bar page has no element with role="tablist" (the contract: one lens means no lens tabs).
 const THEME_TOGGLE = 'button[aria-label="Dark theme"], button[aria-label="Light theme"]';
 const LENS_TABS = '[role="tablist"]';
 const CLICK_CONDUCT = `(() => {
-  const b = [...document.querySelectorAll('button')].find((x) => /^\\+?\\s*conduct$/i.test((x.getAttribute('aria-label') ?? x.textContent ?? '').trim()) || /^\\+?\\s*conduct$/i.test((x.textContent ?? '').trim()));
+  const b = [...document.querySelectorAll('button')].find((x) => /^conduct\\s*(new conductor)?$/i.test((x.textContent ?? '').trim()));
   if (!b) return false;
   b.click();
   return true;
@@ -99,7 +100,8 @@ before(async () => {
   await new Promise((r) => hostServer.listen(0, '127.0.0.1', r));
   hostOrigin = `http://127.0.0.1:${hostServer.address().port}`;
 
-  browser = await launchChrome(process.env.CHROME_BIN);
+  // The host page and cc are two loopback origins; Chromium's local-network-access check would block cc's WebSocket from the framed page.
+  browser = await launchChrome(process.env.CHROME_BIN, ['--disable-features=LocalNetworkAccessChecks']);
   // The proxy admits only vscode-webview: / vscode-file: parents; in this browser the host page's origin is admitted too.
   const admit = async (sessionId) => browser.send('Fetch.enable', { patterns: [{ urlPattern: `${proxy.url}/*`, requestStage: 'Response' }] }, sessionId);
   // Headers are changed by fulfilling the response with its own body: a continueResponse with new headers does not change what
@@ -201,7 +203,9 @@ test('the side bar page has no theme toggle and no lens tabs, takes the shim\'s 
   assert.equal(await browser.frameEvaluate(FRAME(), `document.querySelector(${JSON.stringify(THEME_TOGGLE)}) === null`), true, 'theme toggle shown');
   assert.equal(await browser.frameEvaluate(FRAME(), `document.querySelector(${JSON.stringify(LENS_TABS)}) === null`), true, 'lens tabs shown');
   assert.equal(await browser.frameEvaluate(FRAME(), `document.documentElement.classList.contains('dark')`), true, 'dark theme from the shim');
-  await browser.evaluate(`window.postMessage({ type: 'theme', theme: 'light', token: ${JSON.stringify(TOKEN)} }, '*')`);
+  // The shim accepts a theme only from a `vscode-webview://` parent, which this http host is not: as in the theme smoke test,
+  // the message is synthesised inside the cc frame.
+  await browser.frameEvaluate(FRAME(), `dispatchEvent(new MessageEvent('message', { data: { type: ${JSON.stringify(THEME_MESSAGE_TYPE)}, theme: 'light' }, origin: 'vscode-webview://smoke', source: window.parent }))`);
   await browser.frameWaitFor(FRAME(), `!document.documentElement.classList.contains('dark')`, 3000);
 
   await clearPosted();

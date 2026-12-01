@@ -20,10 +20,10 @@ function devtoolsUrl(child) {
   });
 }
 
-/** Launches `chromeBin` headless with a fresh profile and opens one blank page. close() stops only that process. */
-export async function launchChrome(chromeBin) {
+/** Launches `chromeBin` headless with a fresh profile (and `extraArgs`) and opens one blank page. close() stops only that process. */
+export async function launchChrome(chromeBin, extraArgs = []) {
   const profile = await mkdtemp(join(tmpdir(), 'code-vscode-cdp-'));
-  const child = spawn(chromeBin, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-sandbox', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(chromeBin, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-sandbox', ...extraArgs, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   const exited = new Promise((resolve) => child.once('exit', resolve));
   async function close() {
     if (child.exitCode === null && child.signalCode === null) child.kill();
