@@ -6,7 +6,7 @@
 - Clicking a session in it opens it in a tab (see below); Conduct in it starts a conductor and opens its tab, which keeps the pristine conductor alive.
 - The session the last-active tab shows is highlighted in the view, and nothing is highlighted once no cc tab is open. It follows activation, switching tabs and in-tab navigation.
 - The view keeps its state while hidden (`retainContextWhenHidden`).
-- cc unreachable (relay not ready within 15 s, or a bad `serverUrl`): the view shows text with a **Connect** button, no notification. Connect retries and recovers without a window reload.
+- cc unreachable (relay not ready within `RELAY_READY_TIMEOUT_MS`, or a bad `serverUrl`): the view shows text with a **Connect** button, no notification. Connect retries and recovers without a window reload.
 - The page's contract messages: [docs/protocol.md](docs/protocol.md) "cc embedding contract".
 
 ## The tab
@@ -36,7 +36,7 @@
 | `codeConductor.open` (cc: Open) | The picker above. Also the editor-title button and the status bar click. One picker at a time. |
 | `codeConductor.serverUrl` | cc as seen from the side the extension runs on, resolved by the extension's proxy: the local machine by default, the remote with the `remote.extensionKind` opt-out (see Where the extension runs). The tab itself loads the proxy (`http://127.0.0.1:<port>`) and, on the workspace side, reaches it via `asExternalUri`. Default `http://127.0.0.1:8787`. |
 
-- If the relay does not report ready within 15 s an error names the URL and the likely causes (cc unreachable from the proxy, plugin not enabled → 404, login gate); the tab shows a Connect page and keeps its session in its state for a reload.
+- If the relay does not report ready within `RELAY_READY_TIMEOUT_MS` an error names the URL and the likely causes (cc unreachable from the proxy, plugin not enabled → 404, login gate); the tab shows a Connect page and keeps its session in its state for a reload.
 
 ## Where the extension runs
 

@@ -247,3 +247,22 @@ test('start persists session and tree; a failed connect keeps both in the state 
   assert.deepEqual(t.log.view.filter((v) => v[0] === 'message').at(-1).slice(1), ['cc is not reachable from the tab.', 'w1', 'r1']);
   assert.deepEqual(t.log.unbound, ['r1']);
 });
+
+// Invariant: contract timing across a re-key. A navigation queued for the old tree is not sent into the new one.
+test('a report of a different tree before the load drops the queued navigation: the load sends showSession for the reported session', async () => {
+  const t = setup({ conductors: live });
+  await t.tab.start('s1', 's1');
+  t.tab.navigate('w1');
+  t.tab.onShown({ sessionId: 's2', rootSessionId: 's2' });
+  t.tab.onCcLoad();
+  assert.deepEqual(sent(t), [showSession('s2')]);
+});
+
+test('a report inside the same tree keeps the queued navigation', async () => {
+  const t = setup({ conductors: live });
+  await t.tab.start('s1', 's1');
+  t.tab.navigate('w1');
+  t.tab.onShown({ sessionId: 'w2', rootSessionId: 's1' });
+  t.tab.onCcLoad();
+  assert.deepEqual(sent(t), [showSession('w1')]);
+});

@@ -50,3 +50,8 @@ test('renderHtml puts the tree on body as data-root-session-id, empty when unbou
   assert.match(renderHtml({ ...base, ccOrigin: 'http://h', relayUrl: 'http://h/r', sessionId: 'w', rootSessionId: 'r"1' }), /<body[^>]* data-root-session-id="r&quot;1"/);
   assert.match(renderHtml({ ...base, message: 'x' }), /<body[^>]* data-root-session-id=""/);
 });
+
+// Invariant: the per-render token reaches the page's DOM (where only that page's own script can read it), escaped.
+test('renderHtml puts the token on body as data-token, escaped', () => {
+  assert.match(renderHtml({ ...base, message: 'x', token: 'a"b' }), /<body[^>]* data-token="a&quot;b"/);
+});

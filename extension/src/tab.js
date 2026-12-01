@@ -160,6 +160,8 @@ function createTab({ vscode, view, writer, endpoints, onState, onUnbound, pushTo
     /** The cc frame reported the session it shows (the registry has settled which tree that is). */
     onShown({ sessionId, rootSessionId }) {
       const rekeyed = rootSessionId !== tab.root;
+      // A navigation queued for the old tree must not be sent into the new one.
+      if (rekeyed) queued = null;
       tab.sid = sessionId;
       tab.root = rootSessionId;
       view.saveState({ sessionId, rootSessionId });

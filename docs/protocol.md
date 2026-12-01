@@ -69,7 +69,7 @@ The same channel serves an editor tab's panel and the side bar's view.
 
 | Direction | Message |
 |---|---|
-| extension → webview | `{type: 'theme', theme: 'dark'\|'light'}` (VS Code's theme changed; other values ignored); `{type: 'relayRequest', msg: {reqId, op, ...}}`; `{type: 'showDocument', url, sessionId, rootSessionId}` (applied only for cc's origin; both ids become the webview state); `{type: 'toCc', data}` (`data` is posted to the cc frame with `targetOrigin` = ccOrigin); `{type: 'saveState', sessionId, rootSessionId}` (sets the webview state without a reload) |
+| extension → webview (each also carries `token`, see below) | `{type: 'theme', theme: 'dark'\|'light'}` (VS Code's theme changed; other values ignored); `{type: 'relayRequest', msg: {reqId, op, ...}}`; `{type: 'showDocument', url, sessionId, rootSessionId}` (applied only for cc's origin; both ids become the webview state); `{type: 'toCc', data}` (`data` is posted to the cc frame with `targetOrigin` = ccOrigin); `{type: 'saveState', sessionId, rootSessionId}` (sets the webview state without a reload) |
 | webview → extension | `{type: 'relayReady'}`; `{type: 'relayResult', msg}` (only from the relay frame with the proxy's origin); `{type: 'connect'}` (Connect button; runs the picker for that tab, or reconnects the side bar); `{type: 'ccMessage', data}` (an object the cc frame posted; see below); `{type: 'ccLoad'}` (the cc frame loaded, on every load) |
 
 - Theme: the webview body carries `data-theme` (the theme at render); the cc document URL carries `&theme=<t>` (`documentUrl` in `extension/src/endpoints.js`, read at call time).
@@ -78,6 +78,7 @@ The same channel serves an editor tab's panel and the side bar's view.
 - Extension → relay uses an explicit target origin (cc's). The extension times a request out at 12 s (`REQUEST_TIMEOUT_MS`), above the relay's 10 s.
 - Webview CSP: `default-src 'none'; frame-src <ccOrigin>` (the proxy's origin as the webview reaches it, or `'none'`); `script-src 'nonce-<n>'`; `style-src <cspSource> 'unsafe-inline'`.
 - Frames: the document carries each frame's URL as `data-src`; `webview.js` installs its `message` and cc-frame `load` listeners first and then sets `src`, because a cc page can post before its `load` event.
+- Command authentication: every render has its own secret token (`data-token` on `<body>`, generated per render in `webviewChannel.js`), and every extension → webview message carries it as `token`. `webview.js` acts on a message that is not from the relay or cc frame only when its `token` matches the page's; with no token in the page it acts on none. A frame nested in the cc page can post to the webview window but cannot read its DOM, so it cannot issue `relayRequest`, `showDocument`, `toCc`, `saveState` or `theme`. The source window is not relied on.
 - Message trust: `webview.js` is a contract-free pipe. A message from the cc frame is forwarded as `ccMessage` only when `event.source` is the cc frame's window, `event.origin` is cc's origin and `data` is an object; anything else (the relay frame, a foreign source or origin, non-objects) is dropped. The webview acts on none of it; the extension decodes it with `ccContract.js`, per receiver.
 
 ## cc embedding contract

@@ -416,7 +416,7 @@ test('a visible tab whose write failed is retried only by a real hidden-to-visib
   assert.equal(t.writes('s2').length, 2);
 });
 
-const themeMsgs = (panel) => panel.webview.posted.filter((m) => m.type === 'theme');
+const themeMsgs = (panel) => panel.webview.posted.filter((m) => m.type === 'theme').map(({ token, ...m }) => m);
 
 test('a color theme change tells every tab: visible, hidden and unbound; high contrast maps to its light or dark', async () => {
   const t = setup();
@@ -456,7 +456,7 @@ test('after dispose no theme change is posted', async () => {
 const reportShown = (panel, sessionId, rootSessionId) => panel.webview.ccMessage({ cc: 1, type: 'sessionShown', sessionId, rootSessionId });
 const asked = (panel) => panel.webview.toCc();
 const showSession = (sessionId) => ({ cc: 1, type: 'showSession', sessionId });
-const savedState = (panel) => panel.webview.posted.filter((m) => m.type === 'saveState').at(-1);
+const savedState = (panel) => { const { token, ...m } = panel.webview.posted.filter((m) => m.type === 'saveState').at(-1); return m; };
 
 // Invariant B5: a session opened from the side bar that the list does not know (a pristine conductor) still gets a bound tab.
 test('openSession with no tab for the tree opens one on that session, bound to the tree, labelled by its root', async () => {

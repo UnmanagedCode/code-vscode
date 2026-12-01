@@ -115,7 +115,7 @@ test('a colour theme change is posted to the page; after the view is disposed no
   const view = t.resolve();
   await settle();
   t.fake.fireColorTheme(t.fake.vscode.ColorThemeKind.Light);
-  assert.deepEqual(view.webview.posted.filter((m) => m.type === 'theme'), [{ type: 'theme', theme: 'light' }]);
+  assert.deepEqual(view.webview.posted.filter((m) => m.type === 'theme').map(({ token, ...m }) => m), [{ type: 'theme', theme: 'light' }]);
   t.sidebar.setActive('s1');
   view.dispose();
   const n = view.webview.posted.length;
@@ -127,4 +127,22 @@ test('a colour theme change is posted to the page; after the view is disposed no
   assert.match(again.webview.html, /data-src=".*view=sidebar/);
   again.webview.ccLoad();
   assert.deepEqual(again.webview.toCc(), [{ cc: 1, type: 'activeSession', sessionId: 's2' }]);
+});
+
+// Invariant: no leaked subscriptions. Each resolved view holds one theme subscription, released when that view goes.
+test('disposing a view releases its theme subscription: after dispose and re-resolve only one is live', async () => {
+  const t = setup();
+  const before = t.fake.colorThemeListeners();
+  const first = t.resolve();
+  await settle();
+  assert.equal(t.fake.colorThemeListeners(), before + 1);
+  first.dispose();
+  assert.equal(t.fake.colorThemeListeners(), before);
+  const second = t.resolve();
+  await settle();
+  assert.equal(t.fake.colorThemeListeners(), before + 1);
+  t.sidebar.dispose();
+  assert.equal(t.fake.colorThemeListeners(), before);
+  second.dispose();
+  assert.equal(t.fake.colorThemeListeners(), before);
 });

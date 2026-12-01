@@ -47,6 +47,8 @@ let browser;
 let relayCall;
 let urls;
 let webviewScript;
+// The per-render secret the extension would put in the page; the test posts commands to webview.js with it.
+const TOKEN = 'smoke-token';
 
 /** The extension's own endpoints(), pointed at the proxy in front of the scratch cc. */
 async function realEndpoints() {
@@ -85,7 +87,7 @@ before(async () => {
     if (url.pathname === '/host') {
       // The document the extension renders, with the stub script ahead of webview.js.
       const doc = renderHtml({
-        nonce: 'n', cspSource: hostOrigin, scriptUri: `${hostOrigin}/webview.js`, theme: 'dark',
+        nonce: 'n', token: TOKEN, cspSource: hostOrigin, scriptUri: `${hostOrigin}/webview.js`, theme: 'dark',
         ccOrigin: urls.ccOrigin, relayUrl: urls.relayUrl, documentUrl: url.searchParams.get('kind') === 'sidebar' ? urls.sidebarUrl : urls.documentUrl(url.searchParams.get('sid')),
         sessionId: url.searchParams.get('sid'), rootSessionId: url.searchParams.get('sid'),
       });
@@ -128,7 +130,7 @@ after(async () => {
 const posted = () => browser.evaluate('window.__posted');
 const clearPosted = () => browser.evaluate('window.__posted.length = 0');
 const ccMessages = async () => (await posted()).filter((m) => m.type === 'ccMessage').map((m) => m.data);
-const toCc = (data) => browser.evaluate(`window.postMessage(${JSON.stringify({ type: 'toCc', data })}, '*')`);
+const toCc = (data) => browser.evaluate(`window.postMessage(${JSON.stringify({ type: 'toCc', data, token: TOKEN })}, '*')`);
 const FRAME = () => `${urls.ccOrigin}/plugins/code-vscode/`;
 
 async function open(search) {
@@ -199,7 +201,7 @@ test('the side bar page has no theme toggle and no lens tabs, takes the shim\'s 
   assert.equal(await browser.frameEvaluate(FRAME(), `document.querySelector(${JSON.stringify(THEME_TOGGLE)}) === null`), true, 'theme toggle shown');
   assert.equal(await browser.frameEvaluate(FRAME(), `document.querySelector(${JSON.stringify(LENS_TABS)}) === null`), true, 'lens tabs shown');
   assert.equal(await browser.frameEvaluate(FRAME(), `document.documentElement.classList.contains('dark')`), true, 'dark theme from the shim');
-  await browser.evaluate(`window.postMessage({ type: 'theme', theme: 'light' }, '*')`);
+  await browser.evaluate(`window.postMessage({ type: 'theme', theme: 'light', token: ${JSON.stringify(TOKEN)} }, '*')`);
   await browser.frameWaitFor(FRAME(), `!document.documentElement.classList.contains('dark')`, 3000);
 
   await clearPosted();

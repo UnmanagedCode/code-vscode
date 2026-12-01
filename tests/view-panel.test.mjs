@@ -4,6 +4,8 @@ import { createRequire } from 'node:module';
 import { createFakeVscode } from './fakes/vscode.mjs';
 const { createTabView, createPanel, VIEW_TYPE } = createRequire(import.meta.url)('../extension/src/view.js');
 
+const tokenOf = (panel) => /data-token="([^"]*)"/.exec(panel.webview.html)?.[1] ?? "";
+
 function setup() {
   const fake = createFakeVscode();
   const make = (opts) => {
@@ -66,7 +68,7 @@ test('setDocument posts showDocument with the url and both ids', () => {
   const { make } = setup();
   const a = make();
   a.view.setDocument('http://h/plugins/code-vscode/?focus=s1', { sessionId: 's1', rootSessionId: 'r1' });
-  assert.deepEqual(a.panel.webview.posted.at(-1), { type: 'showDocument', url: 'http://h/plugins/code-vscode/?focus=s1', sessionId: 's1', rootSessionId: 'r1' });
+  assert.deepEqual(a.panel.webview.posted.at(-1), { token: tokenOf(a.panel), type: 'showDocument', url: 'http://h/plugins/code-vscode/?focus=s1', sessionId: 's1', rootSessionId: 'r1' });
 });
 
 test('cc messages and cc loads from the page are emitted as events; toCc and saveState post to the page; both are no-ops once disposed', () => {
@@ -78,9 +80,10 @@ test('cc messages and cc loads from the page are emitted as events; toCc and sav
   a.panel.webview.handler({ type: 'ccMessage', data: { cc: 1, type: 'sessionShown' } });
   a.panel.webview.handler({ type: 'ccLoad' });
   assert.deepEqual(seen, [['cc', { cc: 1, type: 'sessionShown' }], 'ccLoad']);
+  a.view.load({ ccOrigin: 'http://h', relayUrl: 'http://h/r', documentUrl: 'http://h/d' });
   a.view.toCc({ cc: 1, type: 'showSession', sessionId: 's' });
   a.view.saveState({ sessionId: 's', rootSessionId: 'r' });
-  assert.deepEqual(a.panel.webview.posted.slice(-2), [{ type: 'toCc', data: { cc: 1, type: 'showSession', sessionId: 's' } }, { type: 'saveState', sessionId: 's', rootSessionId: 'r' }]);
+  assert.deepEqual(a.panel.webview.posted.slice(-2), [{ token: tokenOf(a.panel), type: 'toCc', data: { cc: 1, type: 'showSession', sessionId: 's' } }, { token: tokenOf(a.panel), type: 'saveState', sessionId: 's', rootSessionId: 'r' }]);
   a.panel.dispose();
   const n = a.panel.webview.posted.length;
   a.view.toCc({}); a.view.saveState({ sessionId: 's', rootSessionId: 'r' });
@@ -151,9 +154,32 @@ test('setTheme posts the theme to the webview and is a no-op once disposed', () 
   const { make } = setup();
   const a = make();
   a.view.setTheme('light');
-  assert.deepEqual(a.panel.webview.posted.at(-1), { type: 'theme', theme: 'light' });
+  assert.deepEqual(a.panel.webview.posted.at(-1), { token: tokenOf(a.panel), type: 'theme', theme: 'light' });
   const count = a.panel.webview.posted.length;
   a.panel.dispose();
   a.view.setTheme('dark');
   assert.equal(a.panel.webview.posted.length, count);
+});
+
+// Invariant: the extension authenticates itself to the page: a fresh token per render, in the page and in every message posted to it.
+test('every render has its own token, and every message to the page carries the token of the page then rendered', () => {
+  const { fake } = setup();
+  let n = 0;
+  const panel = fake.makePanel({ auto: false });
+  const view = createTabView({ vscode: fake.vscode, extensionUri: 'ext', randomBytes: () => ({ toString: () => `r${n++}` }), panel, getTheme: () => 'dark' });
+  view.load({ ccOrigin: 'http://h', relayUrl: 'http://h/r', documentUrl: 'http://h/d' });
+  const first = tokenOf(panel);
+  view.setTheme('light');
+  void view.request({ op: 'health' });
+  view.setDocument('http://h/d2', { sessionId: 's', rootSessionId: 's' });
+  view.toCc({ cc: 1 });
+  view.saveState({ sessionId: 's', rootSessionId: 's' });
+  assert.ok(first);
+  assert.deepEqual(new Set(panel.webview.posted.map((m) => m.token)), new Set([first]));
+  assert.equal(panel.webview.posted.length, 5);
+  view.showMessage('again');
+  const second = tokenOf(panel);
+  assert.notEqual(second, first);
+  view.setTheme('dark');
+  assert.equal(panel.webview.posted.at(-1).token, second);
 });

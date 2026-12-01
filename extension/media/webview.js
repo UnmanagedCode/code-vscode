@@ -7,6 +7,9 @@
   const relayFrame = document.getElementById('relay');
   const ccFrame = document.getElementById('cc');
   let theme = document.body.dataset.theme || null;
+  // This render's secret. Messages that command the webview are accepted only with it: the extension puts it in every one,
+  // and a frame nested in the cc page cannot read it from this document.
+  const token = document.body.dataset.token || '';
 
   // The cc page's theme shim (plugin/embedTheme.mjs) listens for this and accepts it only from this window.
   const sendTheme = () => {
@@ -45,7 +48,7 @@
     }
 
     const msg = ev.data;
-    if (!msg) return;
+    if (!msg || !token || msg.token !== token) return;
     if (msg.type === 'relayRequest' && relayFrame && ccOrigin) {
       relayFrame.contentWindow.postMessage(msg.msg, ccOrigin);
     } else if (msg.type === 'toCc' && ccFrame && ccOrigin) {

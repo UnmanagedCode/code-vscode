@@ -3,7 +3,7 @@
 
 function emitter() {
   const listeners = new Set();
-  return { on: (fn) => { listeners.add(fn); return { dispose: () => listeners.delete(fn) }; }, fire: (...a) => [...listeners].forEach((fn) => fn(...a)) };
+  return { on: (fn) => { listeners.add(fn); return { dispose: () => listeners.delete(fn) }; }, fire: (...a) => [...listeners].forEach((fn) => fn(...a)), size: () => listeners.size };
 }
 
 const defaultConductors = [];
@@ -123,6 +123,8 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
 
   return {
     vscode, panels, commands, serializers, viewProviders, makeWebviewView, messages, quickPicks, pickScript, statusBars, relayLog, externalCalls, config, state, makePanel,
+    /** how many onDidChangeActiveColorTheme subscriptions are live */
+    colorThemeListeners: () => colorTheme.size(),
     fireSelection: (editor) => selection.fire({ textEditor: editor }),
     /** Sets the active color theme kind and fires onDidChangeActiveColorTheme. */
     fireColorTheme: (kind) => { vscode.window.activeColorTheme = { kind }; colorTheme.fire({ kind }); },

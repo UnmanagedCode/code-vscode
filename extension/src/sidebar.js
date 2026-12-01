@@ -17,7 +17,7 @@ function createSidebar({ vscode, extensionUri, randomBytes, getTheme, endpoints,
   let channel = null;
   let loaded = false;
   let active = null;
-  const subs = [];
+  const subs = new Set();
 
   async function connect(ch) {
     loaded = false;
@@ -45,8 +45,14 @@ function createSidebar({ vscode, extensionUri, randomBytes, getTheme, endpoints,
         const opened = decode(data, [TYPES.openSession]);
         if (opened) onOpenSession(opened);
       });
-      subs.push(vscode.window.onDidChangeActiveColorTheme((e) => ch.setTheme(themeOf(vscode, e.kind))));
-      view.onDidDispose(() => { ch.markDisposed(); if (channel === ch) channel = null; });
+      const themeSub = vscode.window.onDidChangeActiveColorTheme((e) => ch.setTheme(themeOf(vscode, e.kind)));
+      subs.add(themeSub);
+      view.onDidDispose(() => {
+        themeSub.dispose();
+        subs.delete(themeSub);
+        ch.markDisposed();
+        if (channel === ch) channel = null;
+      });
       void connect(ch);
     },
   };
@@ -60,7 +66,7 @@ function createSidebar({ vscode, extensionUri, randomBytes, getTheme, endpoints,
       active = sid;
       if (channel && loaded) channel.toCc(encode(TYPES.activeSession, { sessionId: active }));
     },
-    dispose() { for (const s of subs.splice(0)) s.dispose(); },
+    dispose() { for (const s of subs) s.dispose(); subs.clear(); },
   };
 }
 

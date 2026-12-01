@@ -1,6 +1,6 @@
 # code-vscode
 
-A [cc](https://github.com/UnmanagedCode/code-conductor) plugin plus a VS Code extension. The extension shows cc conductor sessions in VS Code editor tabs, one session per tab; the live editor selection, or the active file when nothing is selected, becomes the context chip of the sessions in the visible tabs, so the next prompt carries what you were looking at.
+A [cc](https://github.com/UnmanagedCode/code-conductor) plugin plus a VS Code extension. The extension shows cc conductor sessions in VS Code editor tabs, one tab per session tree; the live editor selection, or the active file when nothing is selected, becomes the context chip of the sessions in the visible tabs, so the next prompt carries what you were looking at.
 
 ## What you get
 
