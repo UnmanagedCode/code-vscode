@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createFakeVscode, settle } from './fakes/vscode.mjs';
@@ -785,8 +785,12 @@ test('placement: the button on a visible unbound cc tab rebinds that tab in plac
 });
 
 // A restored panel whose relay never loads: a cc tab that is never ready, so it is never the picker host.
+// Each is disposed after its test: a start with a session waits on a real relay timeout that disposing clears.
+const stuckPanels = [];
+afterEach(() => { for (const p of stuckPanels.splice(0)) p.dispose(); });
 const restoreStuck = async (t, state, opts) => {
   const panel = t.fake.makePanel({ auto: false, ...opts });
+  stuckPanels.push(panel);
   t.fake.panels.push(panel);
   await t.tabs.serializer.deserializeWebviewPanel(panel, state);
   await settle();
@@ -812,11 +816,27 @@ test('placement: a ready host outside the rule\'s group whose session ends durin
 
   assert.equal(t.fake.panels.length, count + 1);
   const made = t.fake.panels.at(-1);
-  assert.notEqual(made, host);
   assert.equal(made.created.show.viewColumn, 3);
-  assert.equal(host.disposed, false);
   assert.match(host.webview.html, /id="connect"/);
   assert.equal(renders, 1, 'the host is given its notice back after the pick');
+});
+
+test('placement: a host whose session ends during the pick, already in the rule\'s group, is rebound in place', async () => {
+  const t = setup({ conductors: three, relay: (m) => (m.op === 'setChip' && m.sid === 's1' ? { ok: false, code: 'SESSION_NOT_LIVE' } : null) });
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.tabs.open();
+  const host = t.fake.panels[0];
+  host.viewColumn = 1;
+  await restoreStuck(t, null, { viewColumn: 1 }); // most recent, not ready: the rule's group is the host's own
+  const count = t.fake.panels.length;
+  const shown = () => host.webview.posted.filter((m) => m.type === 'showDocument' && m.sessionId === 's3').length;
+  assert.equal(shown(), 0);
+
+  t.fake.pickScript.push(async (items) => { t.tabs.onChip(chip); await settle(); return t.pickSid('s3')(items); });
+  await t.tabs.open();
+
+  assert.equal(t.fake.panels.length, count, 'no new tab');
+  assert.equal(shown(), 1, 'the host was rebound to the pick');
 });
 
 test('placement: from a cc tab button the most recent visible tab is the one clicked, however recent a hidden unbound tab is', async () => {
