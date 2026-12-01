@@ -4,6 +4,7 @@
 
 const { createPanel, createTabView } = require('./view');
 const { createTab } = require('./tab');
+const { createRecency, newTabColumn } = require('./placement');
 const { createChipWriter } = require('./chipWriter');
 const { endpoints } = require('./endpoints');
 const { pickerItems, pickConductor } = require('./picker');
@@ -42,7 +43,7 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
   const byRoot = new Map();
   const activeListeners = [];
   let reportedActive = null;
-  let lastActive = null;
+  const recency = createRecency();
   let picking = false;
 
   /**
@@ -55,7 +56,7 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
     activeQueued = true;
     queueMicrotask(() => {
       activeQueued = false;
-      const sid = lastActive?.sid ?? null;
+      const sid = recency.latest()?.sid ?? null;
       if (sid === reportedActive) return;
       reportedActive = sid;
       for (const fn of activeListeners) fn(sid);
@@ -63,7 +64,8 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
   }
 
   function refreshBar() {
-    bar.text = lastActive ? STATUS_TEXT[lastActive.state?.kind ?? 'unbound'](lastActive) : 'cc: no tab open';
+    const last = recency.latest();
+    bar.text = last ? STATUS_TEXT[last.state?.kind ?? 'unbound'](last) : 'cc: no tab open';
     bar.show();
     refreshActive();
   }
@@ -108,7 +110,7 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
       pushTo,
     });
     all.add(tab);
-    if (panel.active) lastActive = tab;
+    recency.add(tab, { active: panel.active });
     view.on('ready', () => tab.onRelayReady());
     view.on('connect', () => { void open({ target: tab }); });
     view.on('ccLoad', () => tab.onCcLoad());
@@ -118,7 +120,7 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
     });
     let shown = view.isVisible();
     view.on('viewState', ({ active, visible }) => {
-      if (active) { lastActive = tab; refreshBar(); }
+      if (active) { recency.touch(tab); refreshBar(); }
       const becameVisible = visible && !shown;
       shown = visible;
       if (becameVisible) catchUp(tab);
@@ -127,7 +129,7 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
       tab.dispose();
       all.delete(tab);
       for (const [root, t] of byRoot) if (t === tab) byRoot.delete(root);
-      if (lastActive === tab) lastActive = [...all].at(-1) ?? null;
+      recency.remove(tab);
       refreshBar();
     });
     refreshBar();
@@ -174,9 +176,12 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
     await tab.bind(sid, sid, label);
   }
 
-  /** A new tab beside the editor, created bound to `sid`, a session of the tree `root`. */
-  async function openNew(sid, root, label = null) {
-    const tab = adopt(createPanel(vscode, extensionUri));
+  /** The column a new tab opens in (see placement.js); undefined means beside the active editor. */
+  const placement = (pred) => newTabColumn(recency, pred);
+
+  /** A new tab in `column` (beside the active editor when undefined), created bound to `sid`, a session of the tree `root`. */
+  async function openNew(sid, root, label, column) {
+    const tab = adopt(createPanel(vscode, extensionUri, column));
     claim(tab, root);
     await tab.start(sid, root, label);
   }
@@ -185,20 +190,30 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
 
   function pickHost() {
     const ready = readyTabs();
-    return (lastActive && ready.includes(lastActive) ? lastActive : ready.at(-1)) ?? null;
+    const last = recency.latest((t) => ready.includes(t));
+    return last ?? ready.at(-1) ?? null;
   }
 
   /**
    * The picker: lists conductors through a ready tab's relay (the one given as `target`, else the last-active, else any,
-   * else a new one) and opens, reveals or rebinds a tab for the pick.
+   * else a new one) and opens, reveals or rebinds a tab for the pick. `fromCcTabButton`: the call came from a cc tab's
+   * title button, so only visible cc tabs count for placement, and a visible unbound one is the target.
    */
-  async function open({ target = null } = {}) {
+  async function open({ target = null, fromCcTabButton = false } = {}) {
     if (picking) return;
     picking = true;
+    let pred;
+    if (fromCcTabButton) {
+      const clicked = recency.latest((t) => t.view.isVisible());
+      if (clicked) {
+        pred = (t) => t.view.isVisible();
+        if (!clicked.root && !target) target = clicked;
+      }
+    }
     let host = target ?? pickHost();
     const transient = !host;
     try {
-      if (transient) host = adopt(createPanel(vscode, extensionUri));
+      if (transient) host = adopt(createPanel(vscode, extensionUri, placement(pred)));
       const done = () => {
         if (transient) host.view.dispose();
         else host.showNotice();
@@ -233,10 +248,11 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
       if (existing) {
         showIn(existing, sid);
         if (existing !== host) done();
-      } else if (!host.root) {
+      } else if (!host.root && (host === target || transient || host.view.viewColumn() === placement(pred))) {
         await bindTab(host, sid, label);
       } else {
-        await openNew(sid, sid, label);
+        await openNew(sid, sid, label, placement(pred));
+        if (!host.root) done();
       }
     } catch (e) {
       reportFailure(e);
@@ -263,7 +279,7 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
     async openSession({ sessionId, rootSessionId }) {
       const owner = byRoot.get(rootSessionId);
       if (owner) { showIn(owner, sessionId); return; }
-      try { await openNew(sessionId, rootSessionId); } catch (e) { reportFailure(e); }
+      try { await openNew(sessionId, rootSessionId, null, placement()); } catch (e) { reportFailure(e); }
     },
     /** `fn(sid | null)` whenever the session shown by the last-active tab changes. */
     onActiveSession(fn) { activeListeners.push(fn); },

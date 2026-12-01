@@ -14,10 +14,11 @@
 - Each cc tab is an editor tab (`WebviewPanel`, view type `codeConductor.session`) showing one **session tree** (a conductor and the sessions it conducts, keyed by its root session), so it can be split or dragged like any editor. A window can have several; a tree has at most one.
 - A tab follows navigation inside it (e.g. the Workers panel): the session it shows is the one cc reports. Opening any session of a tree (side bar, picker) reveals that tree's tab and navigates it to that session; a session of a tree with no tab opens a new tab on it. A tab labelled `cc: <label>` carries its root's name whichever session it shows.
 - Navigating to a new top-level session inside a tab moves the tab to that tree; if the tree already has a tab, that tab is revealed and navigated and the navigating tab closes.
-- Open the picker with the editor-title button (shown on file and untitled text editors: `activeEditor` is `workbench.editors.files.textFileEditor` or `workbench.editors.textResourceEditor`; hidden on a cc tab itself, diffs, notebooks, image previews and settings), **cc: Open**, or a click on the status bar item.
+- Open the picker with the editor-title button (shown on file and untitled text editors, `activeEditor` is `workbench.editors.files.textFileEditor` or `workbench.editors.textResourceEditor`, and on cc tabs, `activeWebviewPanelId == 'codeConductor.session'`; hidden on diffs, notebooks, image previews and settings), **cc: Open**, or a click on the status bar item.
 - The picker lists the live top-level conductors in cc's order (status as description), then open tabs whose session is not listed (a new conductor is unlisted until its first prompt), then "New conductor". Trees that have a tab are marked `· open`. Archived conductors are not listed.
   - A conductor whose tree has a tab: that tab is revealed and navigated to the conductor.
-  - Any other conductor: it opens in a new tab beside the current editor, or in the unbound tab the picker ran from.
+  - Any other conductor: it opens in a new tab placed by the rule below, or in the unbound tab the picker ran from.
+  - Placement of every new tab (button, palette, keybinding, status bar, side-bar click): the editor group of the most recently active cc tab, read when the tab opens so a dragged tab is followed; beside the active editor when no cc tab exists. From a cc tab's own button only visible cc tabs count (VS Code does not say which group's button was clicked), and a visible unbound cc tab is rebound in place, as by its Connect button. A tree that already has a tab is revealed where it is, never moved.
   - New conductor: starts one with cc's own New conductor request and shows it in a tab. It stays unlisted until its first prompt and is removed by cc if nothing views it; the tab views it immediately.
 - With no cc tab open the picker runs on a new tab; cancelling or a failed list/start closes it again.
 - A tab's title is `cc: <label>`.
@@ -33,7 +34,7 @@
 
 | Item | Behavior |
 |---|---|
-| `codeConductor.open` (cc: Open) | The picker above. Also the editor-title button and the status bar click. One picker at a time. |
+| `codeConductor.open` (cc: Open) | The picker above. Also the editor-title button (file and cc tabs) and the status bar click. One picker at a time. |
 | `codeConductor.serverUrl` | cc as seen from the side the extension runs on, resolved by the extension's proxy: the local machine by default, the remote with the `remote.extensionKind` opt-out (see Where the extension runs). The tab itself loads the proxy (`http://127.0.0.1:<port>`) and, on the workspace side, reaches it via `asExternalUri`. Default `http://127.0.0.1:8787`. |
 
 - If the relay does not report ready within `RELAY_READY_TIMEOUT_MS` an error names the URL and the likely causes (cc unreachable from the proxy, plugin not enabled → 404, login gate); the tab shows a Connect page and keeps its session in its state for a reload.
@@ -47,7 +48,7 @@
 
 ## Status bar
 
-One item, showing the last-active cc tab (the last one focused; the most recently created when it closes). Click opens the picker.
+One item, showing the last-active cc tab (the last one focused; the most recently focused remaining one when it closes; a revived tab never focused counts). Click opens the picker.
 
 | State | Text |
 |---|---|

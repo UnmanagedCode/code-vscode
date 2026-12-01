@@ -5,12 +5,12 @@ const { createWebviewChannel } = require('./webviewChannel');
 
 const VIEW_TYPE = 'codeConductor.session';
 
-/** A new cc panel beside the current editor. */
-function createPanel(vscode, extensionUri) {
+/** A new cc panel in editor group `viewColumn`, beside the current editor when undefined. */
+function createPanel(vscode, extensionUri, viewColumn) {
   return vscode.window.createWebviewPanel(
     VIEW_TYPE,
     'cc',
-    { viewColumn: vscode.ViewColumn.Beside, preserveFocus: false },
+    { viewColumn: viewColumn ?? vscode.ViewColumn.Beside, preserveFocus: false },
     { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(extensionUri, 'media')], retainContextWhenHidden: true },
   );
 }

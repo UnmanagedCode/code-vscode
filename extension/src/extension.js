@@ -9,6 +9,7 @@ const { takeLegacySessionId } = require('./migrations');
 const { shapeEditor } = require('./chipShape');
 const { createSidebar } = require('./sidebar');
 const { endpoints } = require('./endpoints');
+const { isCcTabButton } = require('./placement');
 const { currentTheme } = require('./theme');
 
 function activate(context, vscode = require('vscode')) {
@@ -51,7 +52,7 @@ function activate(context, vscode = require('vscode')) {
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(sidebar.VIEW_ID, sidebar.provider, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, tabs.serializer),
-    vscode.commands.registerCommand('codeConductor.open', () => tabs.open()),
+    vscode.commands.registerCommand('codeConductor.open', (resource, context) => tabs.open({ fromCcTabButton: isCcTabButton(resource, context) })),
     { dispose: () => { source.dispose(); tabs.dispose(); sidebar.dispose(); } },
     { dispose: () => { void proxies.dispose(); } },
   );
