@@ -10,16 +10,23 @@ const { fileColumn } = require('./placement');
  */
 const LINK_STAT_DEADLINE_MS = 1000;
 const REMOTE_SCHEME = 'vscode-remote';
+// A UNC path in either separator flavour (`\\host\share`, `//host/share`, `\\?\…`), declined on every platform.
+const UNC = /^[\\/]{2}/;
 
 /**
- * The URI of `target` in this window's own flavour, or null to decline: a target on a remote System is never opened here; in a
- * window with a remote folder (UI side of a Remote window) the POSIX path is read through that folder's remote authority;
- * otherwise (a local window, the workspace side, a window with no folder) it is a `file:` path where the extension runs.
+ * The URI of `target` in this window's own flavour, or null to decline. Never opened here: a target on a remote System, a UNC
+ * path. In a window with a remote folder the POSIX path is read through that folder's remote authority. On the UI side of a
+ * Remote window with no remote folder the link is declined: a `file:` path would resolve on the local disk, not the remote.
+ * Otherwise (a local window, or the workspace side, whose folders are `file:` on the remote) it is a `file:` path where the
+ * extension runs. `extensionKind`: vscode.ExtensionKind of the side the extension runs on.
  */
-function targetUri(vscode, target) {
+function targetUri(vscode, target, extensionKind) {
   if (target.remoteId !== null) return null;
+  // A UNC path would make the stat open an SMB connection (and send the user's NTLM response) to the host it names.
+  if (UNC.test(target.absPath)) return null;
   const remote = (vscode.workspace.workspaceFolders ?? []).find((f) => f.uri.scheme === REMOTE_SCHEME);
   if (remote) return target.absPath.startsWith('/') ? remote.uri.with({ path: target.absPath }) : null;
+  if (vscode.env.remoteName && extensionKind !== vscode.ExtensionKind.Workspace) return null;
   return vscode.Uri.file(target.absPath);
 }
 
@@ -36,15 +43,18 @@ function selectionIn(vscode, doc, { line, endLine, col, endCol }) {
 
 /**
  * deps: vscode (workspace.workspaceFolders / fs.stat / openTextDocument, window.showTextDocument / visibleTextEditors /
- * showErrorMessage, Uri.file, Range, FileType, ViewColumn, TextEditorRevealType).
+ * showErrorMessage, env.remoteName, Uri.file, Range, FileType, ViewColumn, TextEditorRevealType, ExtensionKind), extensionKind —
+ * the side the extension runs on (context.extension.extensionKind).
  * `open(target, tabColumn)` resolves to 'handled' once the file is known to exist (it is then opened beside the cc tab in
  * `tabColumn`, after the answer) or 'declined' without opening anything. It never rejects.
  */
-function createLinkOpener({ vscode }) {
+function createLinkOpener({ vscode, extensionKind }) {
   async function isFile(uri) {
     let timer;
     const late = new Promise((resolve) => { timer = setTimeout(() => resolve(false), LINK_STAT_DEADLINE_MS); });
-    const stat = vscode.workspace.fs.stat(uri).then((s) => (s.type & vscode.FileType.Directory) === 0, () => false);
+    // A regular file (a symlink to one included) only: a device, FIFO or socket (FileType.Unknown) could make the open read forever.
+    const { File, Directory } = vscode.FileType;
+    const stat = vscode.workspace.fs.stat(uri).then((s) => (s.type & (File | Directory)) === File, () => false);
     try { return await Promise.race([stat, late]); } finally { clearTimeout(timer); }
   }
 
@@ -59,7 +69,7 @@ function createLinkOpener({ vscode }) {
     async open(target, tabColumn) {
       let uri;
       try {
-        uri = targetUri(vscode, target);
+        uri = targetUri(vscode, target, extensionKind);
         if (!uri || !(await isFile(uri))) return 'declined';
       } catch {
         return 'declined';

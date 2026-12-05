@@ -166,7 +166,8 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
         return textDocument(uri, f.text);
       },
     },
-    env: { asExternalUri: async (u) => { externalCalls.push(u); return { toString: () => u }; } },
+    // remoteName: undefined in a local window; set it to the remote's kind (e.g. 'ssh-remote') for a Remote window.
+    env: { remoteName: undefined, asExternalUri: async (u) => { externalCalls.push(u); return { toString: () => u }; } },
   };
 
   return {

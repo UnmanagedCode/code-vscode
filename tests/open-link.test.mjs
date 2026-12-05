@@ -11,11 +11,12 @@ const FILE = '/w/p/a.ts';
 const TEXT = 'one\ntwo two\nthree\nfour';
 const target = (extra = {}) => ({ absPath: FILE, remoteId: null, line: null, endLine: null, col: null, endCol: null, ...extra });
 
-function setup({ folders, editors = [] } = {}) {
+function setup({ folders, editors = [], remoteName, side = 'UI' } = {}) {
   const fake = createFakeVscode();
   fake.vscode.workspace.workspaceFolders = folders;
   fake.vscode.window.visibleTextEditors = editors;
-  const opener = createLinkOpener({ vscode: fake.vscode });
+  fake.vscode.env.remoteName = remoteName;
+  const opener = createLinkOpener({ vscode: fake.vscode, extensionKind: fake.vscode.ExtensionKind[side] });
   return { fake, opener };
 }
 const range = (sl, sc, el, ec) => ({ start: { line: sl, character: sc }, end: { line: el, character: ec } });
@@ -157,4 +158,72 @@ test('a line range selects whole lines; col and endCol narrow it, endCol inclusi
   await t.opener.open(target({ line: 2, col: 5, endCol: 5 }), 1);
   await settle();
   assert.deepEqual(t.fake.shown.map((s) => plain(s.options.selection)), [range(1, 0, 1, 7), range(0, 0, 1, 7), range(1, 4, 1, 7), range(1, 4, 1, 5)]);
+});
+
+// Invariant: a UNC path (`\\host\share`, `//host/share`) is never turned into a URI or touched, on any window, so no SMB
+// connection (and no NTLM response) leaves the machine.
+test('a UNC absPath is declined with no URI, no stat and no open, in local and Remote windows', async () => {
+  for (const folders of [undefined, [{ uri: fakeUri({ scheme: 'vscode-remote', authority: 'ssh-remote+h', path: '/' }) }]]) {
+    for (const absPath of ['\\\\host\\share\\x.ts', '//host/share/x.ts', '\\\\?\\C:\\x.ts', '//?/C:/x.ts']) {
+      const t = setup({ folders });
+      let stats = 0;
+      t.fake.fsScript.stat = async () => { stats += 1; return { type: 1 }; };
+      assert.equal(targetUri(t.fake.vscode, target({ absPath })), null, absPath);
+      assert.equal(await t.opener.open(target({ absPath }), 1), 'declined', absPath);
+      await settle();
+      assert.equal(stats, 0, absPath);
+      assert.deepEqual(t.fake.shown, []);
+    }
+  }
+});
+
+// Invariant: only a regular file is handled; devices, FIFOs, sockets (FileType.Unknown) and directories are declined unopened,
+// so openTextDocument never hangs on an endless read after cc was told handled.
+test('a stat that is not a regular file is declined with no open; a symlinked file is handled', async () => {
+  const { File, Directory, SymbolicLink } = createFakeVscode().vscode.FileType;
+  for (const [type, want] of [[0, 'declined'], [Directory, 'declined'], [SymbolicLink, 'declined'], [SymbolicLink | Directory, 'declined'], [File | Directory, 'declined'], [File, 'handled'], [File | SymbolicLink, 'handled']]) {
+    const t = setup();
+    t.fake.addFile(FILE, TEXT);
+    t.fake.fsScript.stat = async () => ({ type });
+    assert.equal(await t.opener.open(target(), 1), want, `type ${type}`);
+    await settle();
+    assert.equal(t.fake.shown.length, want === 'handled' ? 1 : 0, `type ${type}`);
+  }
+});
+
+// Invariant: on the UI side of a Remote window with no vscode-remote folder (no folder, or only non-remote ones), a link never
+// reaches the local disk: declined with no URI and no stat, so the local file system is no existence oracle for the remote's paths.
+test('UI side, Remote window, no vscode-remote folder: declined with no stat and no open', async () => {
+  for (const folders of [undefined, [], [{ uri: fakeUri({ path: '/w' }) }]]) {
+    const t = setup({ folders, remoteName: 'ssh-remote', side: 'UI' });
+    t.fake.addFile(FILE, TEXT);
+    let stats = 0;
+    t.fake.fsScript.stat = async () => { stats += 1; return { type: 1 }; };
+    assert.equal(targetUri(t.fake.vscode, target(), t.fake.vscode.ExtensionKind.UI), null);
+    assert.equal(await t.opener.open(target(), 1), 'declined');
+    await settle();
+    assert.equal(stats, 0);
+    assert.deepEqual(t.fake.shown, []);
+  }
+});
+
+// Invariant: the workspace-side opt-out (extension on the remote, file: folders) still opens links: Uri.file resolves on the
+// remote itself, so no boundary is crossed.
+test('workspace side, Remote window, file: folders: the file opens through Uri.file', async () => {
+  const t = setup({ folders: [{ uri: fakeUri({ path: '/w' }) }], remoteName: 'ssh-remote', side: 'Workspace' });
+  t.fake.addFile(FILE, TEXT);
+  assert.equal(String(targetUri(t.fake.vscode, target(), t.fake.vscode.ExtensionKind.Workspace)), `file://${FILE}`);
+  assert.equal(await t.opener.open(target({ line: 1 }), 1), 'handled');
+  await settle();
+  assert.deepEqual(t.fake.shown.map((s) => s.uri), [`file://${FILE}`]);
+});
+
+// Invariant: the UI side of a Remote window with a vscode-remote folder keeps reading through that folder's authority.
+test('UI side, Remote window with a vscode-remote folder: the file opens on the remote', async () => {
+  const remote = fakeUri({ scheme: 'vscode-remote', authority: 'ssh-remote+h', path: '/w' });
+  const t = setup({ folders: [{ uri: remote }], remoteName: 'ssh-remote', side: 'UI' });
+  t.fake.addFile(remote.with({ path: FILE }), TEXT);
+  assert.equal(await t.opener.open(target(), 1), 'handled');
+  await settle();
+  assert.deepEqual(t.fake.shown.map((s) => s.uri), [`vscode-remote://ssh-remote+h${FILE}`]);
 });

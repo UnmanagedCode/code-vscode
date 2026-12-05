@@ -106,10 +106,12 @@ The tab's URL declares `hostOpens=file` (`HOST_OPENS`), so cc posts `linkOpen` t
 | Case | Answer | Opens |
 |---|---|---|
 | `remoteId !== null` (a project on a remote System) | `declined`, without a stat | nothing |
+| `absPath` starts with two slashes or backslashes, in any mix (a UNC path: `\\host\share`, `//host/share`, `\\?\…`), in any window | `declined`, without a URI or stat (no SMB connection) | nothing |
 | the window has a `vscode-remote` workspace folder (UI side of a Remote window) and `absPath` starts with `/` | stat `absPath` on that folder's authority (`folder.uri.with({path})`) | |
 | the same, with a non-POSIX `absPath` | `declined` | nothing |
-| otherwise (local window, workspace side, no folder) | stat `Uri.file(absPath)` | |
-| stat fails, is a directory, or exceeds `LINK_STAT_DEADLINE_MS` (kept below cc's timeout) | `declined` | nothing, ever (a late stat result is dropped) |
+| no `vscode-remote` folder, `env.remoteName` set, extension on the UI side (`extensionKind` not `Workspace`) | `declined`, without a stat (the local disk is not checked for a remote's path) | nothing |
+| otherwise (local window; workspace side, whose folders are `file:` on the remote) | stat `Uri.file(absPath)` | |
+| stat fails, is not a regular file (`type & (File \| Directory)` is not `File`: a directory, device, FIFO, socket, `Unknown`), or exceeds `LINK_STAT_DEADLINE_MS` (kept below cc's timeout) | `declined` | nothing, ever (a late stat result is dropped) |
 | stat finds a file | `handled`, sent before opening | `openTextDocument` → `showTextDocument` (`preserveFocus: false`), then `revealRange(…, InCenterIfOutsideViewport)` |
 
 - Selection (zero-based, clamped to the file): lines `line`…`endLine ?? line`, whole lines unless `col` (start, 1-based) or `endCol` (inclusive) narrow it; no `line` → no selection. A line past the end clamps to the last line, a column past a line's end to that end.

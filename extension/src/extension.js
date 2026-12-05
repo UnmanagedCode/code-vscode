@@ -38,7 +38,7 @@ function activate(context, vscode = require('vscode')) {
     extensionKind: context.extension.extensionKind,
     source,
     takeLegacySessionId: () => takeLegacySessionId(context.workspaceState),
-    opener: createLinkOpener({ vscode }),
+    opener: createLinkOpener({ vscode, extensionKind: context.extension.extensionKind }),
   });
 
   const sidebar = createSidebar({
