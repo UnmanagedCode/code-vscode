@@ -1,5 +1,6 @@
-// A fresh fake `vscode` per call: panels, webview views, commands, quick picks, status bar, editor events, config. Panels answer the
-// webview protocol like webview.js does: html with a relay frame reports relayReady; relayRequest posts get relayResult.
+// A fresh fake `vscode` per call: panels, webview views, commands, quick picks, status bar, editor events, config, a scripted file
+// system and text documents. Panels answer the webview protocol like webview.js does: html with a relay frame reports relayReady;
+// relayRequest posts get relayResult.
 
 function emitter() {
   const listeners = new Set();
@@ -7,6 +8,16 @@ function emitter() {
 }
 
 const defaultConductors = [];
+
+/** A URI like vscode.Uri: scheme, authority, path; `with` replaces parts; toString is the identity the fake file system keys on. */
+export function fakeUri({ scheme = 'file', authority = '', path = '/' } = {}) {
+  return { scheme, authority, path, fsPath: path, with: (parts) => fakeUri({ scheme, authority, path, ...parts }), toString: () => `${scheme}://${authority}${path}` };
+}
+
+class Position { constructor(line, character) { this.line = line; this.character = character; } }
+class Range {
+  constructor(startLine, startCharacter, endLine, endCharacter) { this.start = new Position(startLine, startCharacter); this.end = new Position(endLine, endCharacter); }
+}
 
 export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conductors = defaultConductors, relay = null } = {}) {
   const panels = [];
@@ -24,6 +35,16 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
   const colorTheme = emitter();
   const config = { serverUrl };
   const state = { conductors, relay };
+  // The file system: uri.toString() → {type, text}; `stat(uri)` (when set) replaces the lookup, e.g. to answer late or fail.
+  const files = new Map();
+  const fsScript = { stat: null, openFails: null };
+  const shown = [];
+  const FileType = { File: 1, Directory: 2, SymbolicLink: 64 };
+
+  function textDocument(uri, text) {
+    const lines = text.split('\n');
+    return { uri, lineCount: lines.length, lineAt: (n) => ({ range: new Range(n, 0, n, lines[n].length) }), getText: () => text };
+  }
 
   function answer(msg) {
     if (state.relay) { const r = state.relay(msg); if (r) return r; }
@@ -95,7 +116,11 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
     ViewColumn: { Beside: -2 },
     ExtensionKind: { UI: 1, Workspace: 2 },
     ColorThemeKind: { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 },
-    Uri: { parse: (s) => s, joinPath: (...a) => a.join('/') },
+    FileType,
+    TextEditorRevealType: { Default: 0, InCenter: 1, InCenterIfOutsideViewport: 2, AtTop: 3 },
+    Position,
+    Range,
+    Uri: { parse: (s) => s, joinPath: (...a) => a.join('/'), file: (path) => fakeUri({ path }) },
     window: {
       createWebviewPanel: (type, title, show, options) => { const p = makePanel(typeof show.viewColumn === 'number' && show.viewColumn > 0 ? { viewColumn: show.viewColumn } : {}); p.created = { type, title, show, options }; panels.push(p); return p; },
       registerWebviewViewProvider: (id, provider, options) => { viewProviders.set(id, { provider, options }); return { dispose() {} }; },
@@ -105,6 +130,12 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
         quickPicks.push({ items, options });
         const s = pickScript.shift();
         return typeof s === 'function' ? s(items) : s;
+      },
+      /** Recorded in `shown`; resolves to an editor whose revealRange calls are recorded on the same entry. */
+      showTextDocument: async (document, options) => {
+        const entry = { uri: document.uri.toString(), options, revealed: [] };
+        shown.push(entry);
+        return { document, revealRange: (range, type) => entry.revealed.push({ range, type }) };
       },
       showErrorMessage: (m) => messages.push(['error', m]),
       showWarningMessage: (m) => messages.push(['warning', m]),
@@ -117,12 +148,33 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
       visibleTextEditors: [],
     },
     commands: { registerCommand: (id, fn) => { commands.set(id, fn); return { dispose() {} }; } },
-    workspace: { getConfiguration: () => ({ get: (k) => config[k] }) },
-    env: { asExternalUri: async (u) => { externalCalls.push(u); return { toString: () => u }; } },
+    workspace: {
+      getConfiguration: () => ({ get: (k) => config[k] }),
+      workspaceFolders: undefined,
+      fs: {
+        stat: async (uri) => {
+          if (fsScript.stat) return fsScript.stat(uri);
+          const f = files.get(uri.toString());
+          if (!f) throw new Error(`FileNotFound: ${uri}`);
+          return { type: f.type };
+        },
+      },
+      openTextDocument: async (uri) => {
+        if (fsScript.openFails) throw new Error(fsScript.openFails);
+        const f = files.get(uri.toString());
+        if (!f || f.type !== FileType.File) throw new Error(`cannot open ${uri}`);
+        return textDocument(uri, f.text);
+      },
+    },
+    // remoteName: undefined in a local window; set it to the remote's kind (e.g. 'ssh-remote') for a Remote window.
+    env: { remoteName: undefined, asExternalUri: async (u) => { externalCalls.push(u); return { toString: () => u }; } },
   };
 
   return {
     vscode, panels, commands, serializers, viewProviders, makeWebviewView, messages, quickPicks, pickScript, statusBars, relayLog, externalCalls, config, state, makePanel,
+    files, fsScript, shown,
+    /** Adds a text file (or, with `type`, another entry) at `uri` (a fakeUri or a local path). */
+    addFile: (uri, text = '', type = FileType.File) => files.set((typeof uri === 'string' ? fakeUri({ path: uri }) : uri).toString(), { type, text }),
     /** how many onDidChangeActiveColorTheme subscriptions are live */
     colorThemeListeners: () => colorTheme.size(),
     fireSelection: (editor) => selection.fire({ textEditor: editor }),

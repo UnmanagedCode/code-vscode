@@ -50,7 +50,7 @@ test('start loads relay and document for the sid, labels from listConductors, en
   const t = setup({ conductors: live });
   await t.tab.start('s2', 's2');
   const load = t.log.view.find((v) => v[0] === 'load')[1];
-  assert.equal(load.documentUrl, 'http://127.0.0.1:8787/plugins/code-vscode/?focus=s2&theme=dark');
+  assert.equal(load.documentUrl, 'http://127.0.0.1:8787/plugins/code-vscode/?focus=s2&hostOpens=file&theme=dark');
   assert.equal(load.sessionId, 's2');
   assert.equal(t.tab.sid, 's2');
   assert.deepEqual([t.tab.state.kind, t.tab.label], ['connected', 'Fix build']);
@@ -74,7 +74,7 @@ test('bind uses the already loaded relay: shows the document for the sid and con
   const t = setup();
   await t.tab.bind('s9', 's9', 'New conductor');
   assert.equal(t.log.view.some((v) => v[0] === 'load'), false);
-  assert.deepEqual(t.log.view.find((v) => v[0] === 'document'), ['document', 'http://127.0.0.1:8787/plugins/code-vscode/?focus=s9&theme=dark', 's9', 's9']);
+  assert.deepEqual(t.log.view.find((v) => v[0] === 'document'), ['document', 'http://127.0.0.1:8787/plugins/code-vscode/?focus=s9&hostOpens=file&theme=dark', 's9', 's9']);
   assert.equal(t.tab.state.kind, 'connected');
   assert.equal(t.log.pushes, 1);
 });
@@ -100,7 +100,7 @@ test('relay URLs are the external origin plus the setting\'s base path, with and
   const based = setup({ serverUrl: 'http://127.0.0.1:8787/cc', external: 'https://host.example/ignored' });
   await based.tab.start('s1', 's1');
   const b = based.log.view.find((v) => v[0] === 'load')[1];
-  assert.deepEqual([b.ccOrigin, b.relayUrl, b.documentUrl], ['https://host.example', 'https://host.example/cc/plugins/code-vscode/relay', 'https://host.example/cc/plugins/code-vscode/?focus=s1&theme=dark']);
+  assert.deepEqual([b.ccOrigin, b.relayUrl, b.documentUrl], ['https://host.example', 'https://host.example/cc/plugins/code-vscode/relay', 'https://host.example/cc/plugins/code-vscode/?focus=s1&hostOpens=file&theme=dark']);
 });
 
 test('SESSION_NOT_LIVE unbinds the tab: writer disabled, ended page shown, sid released, warning names the label', async () => {

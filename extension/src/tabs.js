@@ -1,6 +1,6 @@
 'use strict';
 // The cc tabs of a window: which exist, which session tree each shows, the picker and side bar requests that open,
-// reveal or navigate them, the chip fan-out to the eligible ones, the active session, and the status bar.
+// reveal or navigate them, the chip fan-out to the eligible ones, the file links they hand over, the active session, and the status bar.
 
 const { createPanel, createTabView } = require('./view');
 const { createTab } = require('./tab');
@@ -10,7 +10,7 @@ const { endpoints } = require('./endpoints');
 const { pickerItems, pickConductor } = require('./picker');
 const { themeOf, currentTheme } = require('./theme');
 const { upgradePanelState } = require('./migrations');
-const { TYPES, decode, isTopLevel } = require('./ccContract');
+const { TYPES, decode, decodeLinkOpen, encodeLinkOpenResult, isTopLevel } = require('./ccContract');
 
 const STATUS_TEXT = {
   connecting: () => 'cc: connecting',
@@ -31,10 +31,11 @@ const STATUS_TEXT = {
  *   vscode.window.onDidChangeActiveColorTheme — every tab, hidden or not, is told the new theme
  *   source — chipSync's refresh() and latestShown(column)
  *   takeLegacySessionId() — migrations: the session of the pre-upgrade single tab, once
+ *   opener — openLink.js createLinkOpener: `open(target, tabColumn)` → 'handled' | 'declined', for a tab's `linkOpen`
  * A tab shows one session tree (keyed by its root session: the topmost non-conducted ancestor) and follows the session the
  * embedded cc reports; at most one tab per tree.
  */
-function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extensionKind, proxies, source, takeLegacySessionId }) {
+function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extensionKind, proxies, source, takeLegacySessionId, opener }) {
   const getTheme = () => currentTheme(vscode);
   const bar = vscode.window.createStatusBarItem();
   bar.command = 'codeConductor.open';
@@ -115,6 +116,12 @@ function createTabs({ vscode, extensionUri, randomBytes, getServerUrl, extension
     view.on('connect', () => { void open({ target: tab }); });
     view.on('ccLoad', () => tab.onCcLoad());
     view.on('cc', (data) => {
+      const link = decodeLinkOpen(data);
+      if (link) {
+        // Answered from this tab's own channel; the file opens beside this tab.
+        void opener.open(link.target, view.viewColumn()).then((result) => view.toCc(encodeLinkOpenResult(link.reqId, result)));
+        return;
+      }
       const shown = tab.root ? decode(data, [TYPES.sessionShown]) : null;
       if (shown) onShown(tab, shown);
     });

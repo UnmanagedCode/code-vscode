@@ -11,12 +11,20 @@ const live = [{ sessionId: 's1', displayLabel: 'Refactor auth', status: 'idle' }
 const chip = { kind: 'selection', title: 'a.ts:1', data: 'x', seq: 1 };
 const chip2 = { kind: 'selection', title: 'a.ts:2', data: 'y', seq: 2 };
 
+// A fake link opener: records each call and answers what `answer` says (a value or a function of the target).
+function fakeOpener() {
+  const calls = [];
+  const opener = { answer: 'handled', calls, open: async (target, column) => { calls.push({ target, column }); return typeof opener.answer === 'function' ? opener.answer(target) : opener.answer; } };
+  return opener;
+}
+
 function setup({ conductors = live, stored, current = null, relay, serverUrl } = {}) {
   const fake = createFakeVscode({ conductors, relay, serverUrl });
   const store = new Map(stored ? [[SESSION_KEY, stored]] : []);
   const workspaceState = { get: (k) => store.get(k), update: async (k, v) => { if (v === undefined) store.delete(k); else store.set(k, v); } };
   const source = { current, shown: null, columns: [], refresh: () => source.current, latestShown: (c) => { source.columns.push(c); return source.shown; } };
-  const tabs = createTabs({
+  const opener = fakeOpener();
+  const tabs = createTabs({ opener,
     vscode: fake.vscode, extensionUri: 'ext', randomBytes: () => ({ toString: () => 'n' }),
     getServerUrl: () => fake.config.serverUrl, proxies: createFakeProxies(), source, extensionKind: fake.vscode.ExtensionKind.Workspace,
     takeLegacySessionId: () => takeLegacySessionId(workspaceState),
@@ -25,7 +33,7 @@ function setup({ conductors = live, stored, current = null, relay, serverUrl } =
   const pickSid = (sid) => (items) => items.find((i) => i.sessionId === sid);
   const NEW = '$(add) New conductor';
   const writes = (sid) => fake.requests('setChip').filter((m) => !sid || m.sid === sid);
-  return { fake, tabs, store, source, pickLabel, pickSid, NEW, writes };
+  return { fake, tabs, store, source, opener, pickLabel, pickSid, NEW, writes };
 }
 
 async function openTwo(t) {
@@ -439,7 +447,7 @@ test('a tab opened after a theme change renders the current theme in its documen
   t.fake.pickScript.push(t.pickSid('s1'));
   await t.tabs.open();
   const shown = t.fake.panels[0].webview.posted.find((m) => m.type === 'showDocument');
-  assert.match(shown.url, /focus=s1&theme=light$/);
+  assert.match(shown.url, /focus=s1&hostOpens=file&theme=light$/);
   assert.match(t.fake.panels[0].webview.html, /data-theme="light"/);
 });
 
@@ -905,4 +913,44 @@ test('the status bar falls back to the most recently active remaining tab on clo
   t.fake.panels[1].setActive(true); // order: s2, s1, s3
   t.fake.panels[1].dispose();
   assert.equal(bar.text, 'cc: Refactor auth');
+});
+
+const fileTarget = (absPath = '/w/a.ts') => ({ project: null, worktree: null, system: 'local', remoteId: null, root: null, path: absPath, absPath, line: 2, endLine: null, col: null, endCol: null });
+const linkOpen = (reqId, absPath) => ({ cc: 1, type: 'linkOpen', reqId, verb: 'open', kind: 'file', label: absPath, target: fileTarget(absPath) });
+const results = (panel) => panel.webview.toCc().filter((m) => m.type === 'linkOpenResult');
+
+// Invariant: a tab's linkOpen reaches the opener with that tab's column, and the answer goes back only through that tab, with its reqId.
+test('a tab\'s linkOpen is opened beside that tab and answered through that tab with its reqId', async () => {
+  const t = setup();
+  await openTwo(t);
+  const [a, b] = t.fake.panels;
+  a.viewColumn = 1; b.viewColumn = 3;
+  b.webview.ccMessage(linkOpen('link-7', '/w/b.ts'));
+  await settle();
+  assert.deepEqual(t.opener.calls.map((c) => [c.target.absPath, c.target.line, c.column]), [['/w/b.ts', 2, 3]]);
+  assert.deepEqual(results(b), [{ cc: 1, type: 'linkOpenResult', reqId: 'link-7', result: 'handled' }]);
+  assert.deepEqual(results(a), []);
+});
+
+// Invariant: a decline is passed on to cc as declined, so cc runs its plugins at once.
+test('a declined link is answered declined', async () => {
+  const t = setup();
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.tabs.open();
+  t.opener.answer = 'declined';
+  t.fake.panels[0].webview.ccMessage(linkOpen('link-1', '/w/a.ts'));
+  await settle();
+  assert.deepEqual(results(t.fake.panels[0]), [{ cc: 1, type: 'linkOpenResult', reqId: 'link-1', result: 'declined' }]);
+});
+
+// Invariant: a malformed linkOpen is not a request: the opener is not called and nothing is answered (cc times out to its plugins).
+test('a malformed linkOpen is neither opened nor answered', async () => {
+  const t = setup();
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.tabs.open();
+  const panel = t.fake.panels[0];
+  for (const bad of [{ ...linkOpen('link-1', '/a'), cc: 2 }, { ...linkOpen('bad id', '/a') }, { ...linkOpen('link-1', '/a'), kind: 'url' }, { ...linkOpen('link-1', '/a'), target: { ...fileTarget('/a'), absPath: '' } }]) panel.webview.ccMessage(bad);
+  await settle();
+  assert.deepEqual(t.opener.calls, []);
+  assert.deepEqual(results(panel), []);
 });

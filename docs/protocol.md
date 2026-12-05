@@ -83,17 +83,40 @@ The same channel serves an editor tab's panel and the side bar's view.
 
 ## cc embedding contract
 
-cc's host-embedding contract, version 1, as the host sees it. `extension/src/ccContract.js` owns every spelling (envelope, type names, id pattern, side bar URL parameters); nothing else spells them.
+cc's host-embedding contract, version 1, as the host sees it (cc's `docs/embedding.md` is the authority). `extension/src/ccContract.js` owns every spelling (envelope, type names, id patterns, side bar and focus page URL parameters); nothing else spells them.
 
-| Page | Receiver accepts | Receiver sends | Receiver |
-|---|---|---|---|
-| side bar (`endpoints().sidebarUrl`) | `openSession` | `activeSession` | `extension/src/sidebar.js` |
-| tab's cc document (`documentUrl`) | `sessionShown` | `showSession` | `extension/src/tabs.js` / `tab.js` |
+| Page | URL parameters (beside `theme`) | Receiver accepts | Receiver sends | Receiver |
+|---|---|---|---|---|
+| side bar (`endpoints().sidebarUrl`) | `sidebarParams()` | `openSession` | `activeSession` | `extension/src/sidebar.js` |
+| tab's cc document (`documentUrl`) | `focus=<sid>` plus `focusParams()` (`hostOpens=file`) | `sessionShown`, `linkOpen` | `showSession`, `linkOpenResult` | `extension/src/tabs.js` / `tab.js`; `openLink.js` for links |
 
 - `decode(data, accepted)` accepts only a version-1 object of a type in the receiver's own set, with both session ids matching the id pattern; every other type (`openView` included) is ignored. Unknown fields are ignored.
 - The side bar URL is the plugin URL plus `sidebarParams()` and `theme=<t>`; the plugin serves cc's document for any query, so the tab and the side bar share one plugin route and the theme shim.
 - The tab sends `showSession` and the side bar `activeSession` again after **every** cc frame load (`ccLoad`): the tab with the session it last reported or was asked for meanwhile, the side bar with the current active session (`null` included). `showSession` for an unknown session gets no answer, so nothing waits on one.
 - A report names `sessionId` and `rootSessionId`: the topmost non-conducted ancestor; the session is top-level exactly when they are equal.
+
+### Link opening (tab only)
+
+The tab's URL declares `hostOpens=file` (`HOST_OPENS`), so cc posts `linkOpen` to the tab for every `#open/file/` link followed in it (transcript, plugin pane, dock, boot hash) before any cc plugin, and waits up to its `LINK_HOST_TIMEOUT_MS` (cc's `web/src/features/links/hostSlot.ts`) for `linkOpenResult`. The side bar declares nothing and ignores `linkOpen`.
+
+- `decodeLinkOpen(data)` accepts only a version-1 `linkOpen` whose `reqId` matches the id pattern, `verb` is `open`, `kind` is in `HOST_OPENS`, and whose `target` has a non-empty string `absPath`, a `remoteId` that is a string or `null`, and `line` / `endLine` / `col` / `endCol` each `null` or an integer ≥ 1. A rejected message is not answered (cc then falls through at its deadline). Any tab accepts one, bound or not.
+- The answer goes back through the same tab's `toCc` as `encodeLinkOpenResult(reqId, 'handled' | 'declined')`.
+- Decision (`createLinkOpener`, `extension/src/openLink.js`):
+
+| Case | Answer | Opens |
+|---|---|---|
+| `remoteId !== null` (a project on a remote System) | `declined`, without a stat | nothing |
+| `absPath` starts with two slashes or backslashes, in any mix (a UNC path: `\\host\share`, `//host/share`, `\\?\…`), in any window | `declined`, without a URI or stat (no SMB connection) | nothing |
+| the window has a `vscode-remote` workspace folder (UI side of a Remote window) and `absPath` starts with `/` | stat `absPath` on that folder's authority (`folder.uri.with({path})`) | |
+| the same, with a non-POSIX `absPath` | `declined` | nothing |
+| no `vscode-remote` folder, `env.remoteName` set, extension on the UI side (`extensionKind` not `Workspace`) | `declined`, without a stat (the local disk is not checked for a remote's path) | nothing |
+| otherwise (local window; workspace side, whose folders are `file:` on the remote) | stat `Uri.file(absPath)` | |
+| stat fails, is not a regular file (`type & (File \| Directory)` is not `File`: a directory, device, FIFO, socket, `Unknown`), or exceeds `LINK_STAT_DEADLINE_MS` (kept below cc's timeout) | `declined` | nothing, ever (a late stat result is dropped) |
+| stat finds a file | `handled`, sent before opening | `openTextDocument` → `showTextDocument` (`preserveFocus: false`), then `revealRange(…, InCenterIfOutsideViewport)` |
+
+- Selection (zero-based, clamped to the file): lines `line`…`endLine ?? line`, whole lines unless `col` (start, 1-based) or `endCol` (inclusive) narrow it; no `line` → no selection. A line past the end clamps to the last line, a column past a line's end to that end.
+- Group: `fileColumn(tabColumn, visibleTextEditors)` (`placement.js`): the first visible text editor's group that is not the cc tab's, else `ViewColumn.Beside` (beside the cc tab, the active editor during the click).
+- An open that fails after `handled` shows `cc: could not open <absPath>: <error>`; cc is not asked again.
 
 ## Webview → cc frame
 

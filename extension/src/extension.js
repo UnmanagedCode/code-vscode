@@ -11,6 +11,7 @@ const { createSidebar } = require('./sidebar');
 const { endpoints } = require('./endpoints');
 const { isCcTabButton } = require('./placement');
 const { currentTheme } = require('./theme');
+const { createLinkOpener } = require('./openLink');
 
 function activate(context, vscode = require('vscode')) {
   const source = createChipSync({
@@ -37,6 +38,7 @@ function activate(context, vscode = require('vscode')) {
     extensionKind: context.extension.extensionKind,
     source,
     takeLegacySessionId: () => takeLegacySessionId(context.workspaceState),
+    opener: createLinkOpener({ vscode, extensionKind: context.extension.extensionKind }),
   });
 
   const sidebar = createSidebar({

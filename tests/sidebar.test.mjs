@@ -76,6 +76,19 @@ test('openSession is handed to the host; sessionShown, openView, wrong version a
   assert.equal(t.opened.length, 1);
 });
 
+// Invariant: the side bar declares no hostOpens, so a linkOpen from its page is not a request it takes: never answered.
+test('a linkOpen from the side bar page is ignored and not answered', async () => {
+  const t = setup();
+  const view = t.resolve();
+  await settle();
+  view.webview.ccLoad();
+  const before = view.webview.posted.length;
+  view.webview.ccMessage({ cc: 1, type: 'linkOpen', reqId: 'link-1', verb: 'open', kind: 'file', label: 'a', target: { absPath: '/a', remoteId: null, line: null, endLine: null, col: null, endCol: null } });
+  await settle();
+  assert.equal(view.webview.posted.length, before);
+  assert.deepEqual(t.opened, []);
+});
+
 // Invariant B8: an unreachable cc shows a page with Connect; Connect recovers without a window reload.
 test('a relay that never reports ready shows the message page with Connect; Connect reconnects and recovers', async () => {
   const t = setup();

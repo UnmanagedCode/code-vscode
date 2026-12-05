@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-const { encode, decode, isTopLevel, sidebarParams } = createRequire(import.meta.url)('../extension/src/ccContract.js');
+const { encode, decode, isTopLevel, sidebarParams, focusParams, decodeLinkOpen, encodeLinkOpenResult } = createRequire(import.meta.url)('../extension/src/ccContract.js');
 
 const msg = (type, extra = {}) => ({ cc: 1, type, sessionId: 's1', rootSessionId: 'r1', ...extra });
 
@@ -46,4 +46,49 @@ test('the side bar page is the sidebar view with only the Conductors lens, no th
   assert.equal(p.get('lenses'), 'conductors');
   assert.equal(p.get('themeToggle'), '0');
   assert.equal(p.has('hostViews'), false);
+});
+
+// Invariant: the tab's focus page declares exactly the link kinds the host opens, so cc asks the host first for file links only.
+test('the tab\'s focus page declares hostOpens=file and nothing else', () => {
+  assert.deepEqual(Object.fromEntries(focusParams()), { hostOpens: 'file' });
+});
+
+// Invariant: the side bar page declares no hostOpens, so cc never asks the side bar to open a link.
+test('the side bar page parameters carry no hostOpens', () => {
+  assert.equal(sidebarParams().has('hostOpens'), false);
+});
+
+const target = (extra = {}) => ({ project: 'p', worktree: null, system: 'local', remoteId: null, root: '/w/p', path: 'a.ts', absPath: '/w/p/a.ts', line: 3, endLine: 5, col: 2, endCol: 4, ...extra });
+const linkOpen = (extra = {}) => ({ cc: 1, type: 'linkOpen', reqId: 'link-1', verb: 'open', kind: 'file', label: 'p/a.ts:3-5', target: target(), ...extra });
+
+// Invariant: a well-formed linkOpen decodes to its reqId and the target fields the opener reads, other fields dropped.
+test('decodeLinkOpen accepts a version-1 file linkOpen and keeps the reqId and the target fields the host reads', () => {
+  assert.deepEqual(decodeLinkOpen(linkOpen({ extra: 1 })), { reqId: 'link-1', target: { absPath: '/w/p/a.ts', remoteId: null, line: 3, endLine: 5, col: 2, endCol: 4 } });
+  assert.deepEqual(decodeLinkOpen(linkOpen({ target: target({ remoteId: 'r1', line: null, endLine: null, col: null, endCol: null }) })).target,
+    { absPath: '/w/p/a.ts', remoteId: 'r1', line: null, endLine: null, col: null, endCol: null });
+});
+
+// Invariant: the decoder is strict on the envelope and the request: anything else is not a link request (so it is never answered).
+test('decodeLinkOpen rejects another version, type, verb or kind, a malformed reqId and non-objects', () => {
+  for (const bad of [linkOpen({ cc: 2 }), linkOpen({ type: 'sessionShown' }), linkOpen({ type: 'linkOpenResult' }), linkOpen({ verb: 'invoke' }), linkOpen({ kind: 'url' }), linkOpen({ kind: undefined }), null, 'linkOpen', [linkOpen()]]) {
+    assert.equal(decodeLinkOpen(bad), null, JSON.stringify(bad));
+  }
+  for (const reqId of [undefined, null, 7, '', 'a b', 'a/b', 'a.b', 'é']) assert.equal(decodeLinkOpen(linkOpen({ reqId })), null, `reqId ${String(reqId)}`);
+  assert.ok(decodeLinkOpen(linkOpen({ reqId: 'Ab_-9' })));
+});
+
+// Invariant: the opener only ever sees a usable absolute path, a string-or-null remote and positive integer lines and columns.
+test('decodeLinkOpen rejects a missing or malformed target, absPath, remoteId or line/column', () => {
+  for (const t of [undefined, null, 'x', []]) assert.equal(decodeLinkOpen(linkOpen({ target: t })), null, `target ${JSON.stringify(t)}`);
+  for (const absPath of [undefined, null, '', 5]) assert.equal(decodeLinkOpen(linkOpen({ target: target({ absPath }) })), null, `absPath ${String(absPath)}`);
+  for (const remoteId of [undefined, 5, {}]) assert.equal(decodeLinkOpen(linkOpen({ target: target({ remoteId }) })), null, `remoteId ${String(remoteId)}`);
+  for (const key of ['line', 'endLine', 'col', 'endCol']) {
+    for (const v of [0, -1, 1.5, '3', Number.MAX_VALUE]) assert.equal(decodeLinkOpen(linkOpen({ target: target({ [key]: v }) })), null, `${key} ${v}`);
+  }
+});
+
+// Invariant: the answer is the version-1 linkOpenResult naming the request it answers.
+test('encodeLinkOpenResult is the version-1 linkOpenResult for the reqId', () => {
+  assert.deepEqual(encodeLinkOpenResult('link-1', 'handled'), { cc: 1, type: 'linkOpenResult', reqId: 'link-1', result: 'handled' });
+  assert.deepEqual(encodeLinkOpenResult('link-2', 'declined'), { cc: 1, type: 'linkOpenResult', reqId: 'link-2', result: 'declined' });
 });

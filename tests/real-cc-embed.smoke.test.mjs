@@ -10,7 +10,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { createRelay } from '../plugin/relayCore.mjs';
 import { launchChrome } from './support/cdp.mjs';
@@ -20,13 +22,16 @@ const require = createRequire(import.meta.url);
 const { createProxy } = require('../extension/src/proxy.js');
 const { renderHtml } = require('../extension/src/webviewChannel.js');
 const { endpoints } = require('../extension/src/endpoints.js');
-const { encode, decode } = require('../extension/src/ccContract.js');
+const { encode, decode, decodeLinkOpen, encodeLinkOpenResult } = require('../extension/src/ccContract.js');
 
 const skip = process.env.RUN_REAL_CC === '1' ? false : 'set RUN_REAL_CC=1, CC_URL and CHROME_BIN to run against a scratch cc';
 const cc = (process.env.CC_URL ?? '').replace(/\/+$/, '');
 // How long a message cc must not answer is waited for; positive answers are waited for up to ANSWER_MS.
 const ANSWER_MS = 8000;
 const SILENCE_MS = 600;
+// cc's LINK_HOST_TIMEOUT_MS (web/src/features/links/hostSlot.ts): how long cc waits for linkOpenResult before running its plugins.
+// The no-answer case assumes it: it fails if cc's value drops below half of this or exceeds ANSWER_MS; update it from cc then.
+const LINK_HOST_TIMEOUT_MS = 2000;
 
 // Selectors this test depends on in cc's side bar page (everything else is the contract's own behaviour):
 //   - the theme toggle is the one probed by real-cc-theme.smoke.test.mjs: button[aria-label="Dark theme" | "Light theme"];
@@ -48,6 +53,10 @@ let browser;
 let relayCall;
 let urls;
 let webviewScript;
+let linkDir;
+let linkFile;
+// The paths of every request through the proxy, in order (the CDP Fetch log).
+const fetched = [];
 // The per-render secret the extension would put in the page; the test posts commands to webview.js with it.
 const TOKEN = 'smoke-token';
 
@@ -82,14 +91,21 @@ before(async () => {
   urls = await realEndpoints();
   relayCall = realRelay();
   webviewScript = await readFile(new URL('../extension/media/webview.js', import.meta.url), 'utf8');
+  linkDir = await mkdtemp(join(tmpdir(), 'code-vscode-link-'));
+  linkFile = join(linkDir, 'a.ts');
+  await writeFile(linkFile, 'one\ntwo\nthree\n');
   hostServer = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     const send = (type, body) => { res.setHeader('content-type', type); res.end(body); };
     if (url.pathname === '/host') {
-      // The document the extension renders, with the stub script ahead of webview.js.
+      // The document the extension renders, with the stub script ahead of webview.js. `hash` is appended to the cc document URL;
+      // `undeclared` drops its hostOpens, as a host that opens no links would.
+      let documentUrl = url.searchParams.get('kind') === 'sidebar' ? urls.sidebarUrl : urls.documentUrl(url.searchParams.get('sid'));
+      if (url.searchParams.has('undeclared')) { const u = new URL(documentUrl); u.searchParams.delete('hostOpens'); documentUrl = String(u); }
+      documentUrl += url.searchParams.get('hash') ?? '';
       const doc = renderHtml({
         nonce: 'n', token: TOKEN, cspSource: hostOrigin, scriptUri: `${hostOrigin}/webview.js`, theme: 'dark',
-        ccOrigin: urls.ccOrigin, relayUrl: urls.relayUrl, documentUrl: url.searchParams.get('kind') === 'sidebar' ? urls.sidebarUrl : urls.documentUrl(url.searchParams.get('sid')),
+        ccOrigin: urls.ccOrigin, relayUrl: urls.relayUrl, documentUrl,
         sessionId: url.searchParams.get('sid'), rootSessionId: url.searchParams.get('sid'),
       });
       send('text/html', doc.replace('<script nonce="n"', `<script nonce="n" src="${hostOrigin}/stub.js"></script><script nonce="n"`));
@@ -108,7 +124,8 @@ before(async () => {
   // Chromium enforces for frame-ancestors.
   browser.onEvent((m) => {
     if (m.method !== 'Fetch.requestPaused') return;
-    const { requestId, responseHeaders = [], responseStatusCode } = m.params;
+    const { requestId, responseHeaders = [], responseStatusCode, request } = m.params;
+    if (request?.url) fetched.push(new URL(request.url).pathname);
     const send = (method, params) => browser.send(method, { requestId, ...params }, m.sessionId);
     if (responseStatusCode === undefined) { send('Fetch.continueRequest').catch(() => {}); return; }
     const hasPolicy = responseHeaders.some((h) => /^content-security-policy$/i.test(h.name));
@@ -127,6 +144,7 @@ after(async () => {
   await browser?.close();
   await new Promise((r) => (hostServer ? hostServer.close(r) : r()));
   await proxy?.close();
+  if (linkDir) await rm(linkDir, { recursive: true, force: true });
 });
 
 const posted = () => browser.evaluate('window.__posted');
@@ -213,4 +231,73 @@ test('the side bar page has no theme toggle and no lens tabs, takes the shim\'s 
   const opened = await awaitDecoded(['openSession'], ANSWER_MS);
   assert.ok(opened, 'no openSession after Conduct');
   assert.equal(opened.sessionId, opened.rootSessionId, 'a new conductor is its own root');
+});
+
+// The cc paths of the link dispatch requested so far.
+const linkCalls = () => fetched.filter((p) => p.startsWith('/api/links/'));
+/** Opens a tab's focus page at an `#open/file/` boot hash for the temp file, line 2; `extra` adds host query params. */
+async function openAtLink(extra = '') {
+  const sid = await conductor();
+  fetched.length = 0;
+  const hash = `#open/file/?path=${encodeURIComponent(linkFile)}&line=2`;
+  await open(`kind=focus&sid=${encodeURIComponent(sid)}&hash=${encodeURIComponent(hash)}${extra}`);
+}
+/** Waits up to `ms` for cc's linkOpen through the pipe; null when none came. */
+async function awaitLinkOpen(ms) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const found = (await ccMessages()).map(decodeLinkOpen).find(Boolean);
+    if (found) return found;
+    if (Date.now() > end) return null;
+    await browser.sleep(50);
+  }
+}
+/** Waits up to `ms` for cc's plugin query; the milliseconds it took, or null when none came. */
+async function awaitQuery(ms) {
+  const start = Date.now();
+  for (;;) {
+    if (linkCalls().includes('/api/links/query')) return Date.now() - start;
+    if (Date.now() - start > ms) return null;
+    await browser.sleep(25);
+  }
+}
+
+// Invariants: cc asks the declaring tab first, with a target our strict decoder accepts; our handled answer ends cc's dispatch,
+// so no plugin is queried even after cc's deadline.
+test('a tab declaring hostOpens gets linkOpen for an #open/file/ link, and handled stops cc\'s plugin query', { skip }, async () => {
+  await openAtLink();
+  const link = await awaitLinkOpen(ANSWER_MS);
+  assert.ok(link, 'no linkOpen reached the host');
+  assert.deepEqual({ absPath: link.target.absPath, remoteId: link.target.remoteId, line: link.target.line }, { absPath: linkFile, remoteId: null, line: 2 });
+  await toCc(encodeLinkOpenResult(link.reqId, 'handled'));
+  await browser.sleep(LINK_HOST_TIMEOUT_MS + 1000);
+  assert.deepEqual(linkCalls(), ['/api/links/resolve']);
+});
+
+// Invariant: our declined answer sends the link to cc's plugins at once, well before cc's deadline.
+test('declined sends the link to cc\'s plugin query without waiting for the deadline', { skip }, async () => {
+  await openAtLink();
+  const link = await awaitLinkOpen(ANSWER_MS);
+  assert.ok(link, 'no linkOpen reached the host');
+  await toCc(encodeLinkOpenResult(link.reqId, 'declined'));
+  const took = await awaitQuery(ANSWER_MS);
+  assert.notEqual(took, null, 'no plugin query after declined');
+  assert.ok(took < LINK_HOST_TIMEOUT_MS, `query took ${took} ms after declined`);
+});
+
+// Invariant: a host that never answers costs only cc's deadline: the plugins then run.
+test('no answer: cc queries its plugins once its deadline passes', { skip }, async () => {
+  await openAtLink();
+  const link = await awaitLinkOpen(ANSWER_MS);
+  assert.ok(link, 'no linkOpen reached the host');
+  assert.equal(await awaitQuery(LINK_HOST_TIMEOUT_MS / 2), null, 'queried before the deadline');
+  assert.notEqual(await awaitQuery(ANSWER_MS), null, 'no plugin query after the deadline');
+});
+
+// Invariant: hostOpens is what opts in: without it cc sends no linkOpen, makes no resolve call and goes straight to its plugins.
+test('a focus page without hostOpens sends no linkOpen and queries cc\'s plugins directly', { skip }, async () => {
+  await openAtLink('&undeclared=1');
+  assert.notEqual(await awaitQuery(ANSWER_MS), null, 'no plugin query');
+  assert.equal(await awaitLinkOpen(SILENCE_MS), null);
+  assert.deepEqual(linkCalls(), ['/api/links/query']);
 });

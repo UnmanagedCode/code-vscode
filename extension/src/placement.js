@@ -1,5 +1,6 @@
 'use strict';
-// Where a new cc tab opens: the editor group of the most recently active cc tab, else beside the active editor.
+// Where a new cc tab opens: the editor group of the most recently active cc tab, else beside the active editor. Where a file a cc
+// tab opens goes: a text group other than that tab's, else beside it.
 
 /** VS Code's scheme (Schemas.webviewPanel) for the resource an editor-title command receives on a webview panel. */
 const WEBVIEW_PANEL_SCHEME = 'webview-panel';
@@ -28,6 +29,15 @@ function newTabColumn(recency, pred = () => true) {
 }
 
 /**
+ * The column a file opened from the cc tab in `tabColumn` goes to: that of the first visible text editor in another group, so the
+ * cc tab is never covered; undefined when there is none (the caller then opens beside the cc tab, the active editor during the click).
+ */
+function fileColumn(tabColumn, visibleTextEditors) {
+  const editor = visibleTextEditors.find((e) => e.viewColumn !== undefined && e.viewColumn !== tabColumn);
+  return editor ? editor.viewColumn : undefined;
+}
+
+/**
  * Whether an editor-title command invocation came from the button on a cc tab: such calls are (resourceUri, {groupId}) and the
  * resource of a webview panel has the webview-panel scheme. The group id is VS Code-internal and names no group.
  */
@@ -35,4 +45,4 @@ function isCcTabButton(resource, context) {
   return typeof context?.groupId === 'number' && resource?.scheme === WEBVIEW_PANEL_SCHEME;
 }
 
-module.exports = { WEBVIEW_PANEL_SCHEME, createRecency, newTabColumn, isCcTabButton };
+module.exports = { WEBVIEW_PANEL_SCHEME, createRecency, newTabColumn, fileColumn, isCcTabButton };
