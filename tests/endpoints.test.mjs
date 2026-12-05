@@ -26,7 +26,7 @@ test('UI side: asExternalUri is never called; the URLs are the proxy origin plus
     assert.equal(e.serverUrl, url);
     assert.equal(e.ccOrigin, PROXY);
     assert.equal(e.relayUrl, `${PROXY}${path}/plugins/code-vscode/relay`);
-    assert.equal(e.documentUrl('s1'), `${PROXY}${path}/plugins/code-vscode/?focus=s1&theme=dark`);
+    assert.equal(e.documentUrl('s1'), `${PROXY}${path}/plugins/code-vscode/?focus=s1&hostOpens=file&theme=dark`);
   }
 });
 
@@ -37,7 +37,7 @@ test('Workspace side: asExternalUri is called once with the proxy URL, not the s
   assert.deepEqual(proxies.admitted, ['tunnel.example:5555']);
   assert.equal(e.ccOrigin, 'https://tunnel.example:5555');
   assert.equal(e.relayUrl, 'https://tunnel.example:5555/base/plugins/code-vscode/relay');
-  assert.equal(e.documentUrl('s 1'), 'https://tunnel.example:5555/base/plugins/code-vscode/?focus=s%201&theme=dark');
+  assert.equal(e.documentUrl('s 1'), 'https://tunnel.example:5555/base/plugins/code-vscode/?focus=s%201&hostOpens=file&theme=dark');
 });
 
 test('a setting that is not a URL fails the lookup', async () => {
@@ -65,4 +65,12 @@ test('sidebarUrl carries the theme current when endpoints is called', async () =
   assert.equal(new URL((await call()).sidebarUrl).searchParams.get('theme'), 'light');
   theme = 'dark';
   assert.equal(new URL((await call()).sidebarUrl).searchParams.get('theme'), 'dark');
+});
+
+// Invariant: only a tab's focus page declares hostOpens=file (cc asks the tab first for file links); the side bar page declares none.
+test('documentUrl declares hostOpens=file; sidebarUrl does not', async () => {
+  const { ready } = run('UI', 'http://127.0.0.1:8787');
+  const e = await ready;
+  assert.equal(new URL(e.documentUrl('s1')).searchParams.get('hostOpens'), 'file');
+  assert.equal(new URL(e.sidebarUrl).searchParams.has('hostOpens'), false);
 });

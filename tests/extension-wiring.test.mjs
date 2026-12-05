@@ -232,3 +232,17 @@ test('the command from a cc tab button places by visible cc tabs; a file resourc
   assert.equal(await run([{ scheme: 'file' }, { groupId: 7 }]), 3);
   assert.equal(await run([]), 3);
 });
+
+// Invariant: end to end through the real activate(): a cc-frame linkOpen in a tab opens the file in an editor and is answered handled.
+test('a linkOpen from a tab\'s cc frame opens the file through the real opener and is answered handled through that tab', async () => {
+  const t = boot();
+  t.fake.addFile('/w/a.ts', 'one\ntwo');
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.open();
+  const panel = t.fake.panels[0];
+  assert.match(panel.webview.posted.find((m) => m.type === 'showDocument').url, /[?&]hostOpens=file(&|$)/);
+  panel.webview.ccMessage({ cc: 1, type: 'linkOpen', reqId: 'link-1', verb: 'open', kind: 'file', label: 'a.ts:2', target: { project: null, worktree: null, system: 'local', remoteId: null, root: null, path: '/w/a.ts', absPath: '/w/a.ts', line: 2, endLine: null, col: null, endCol: null } });
+  await settle();
+  assert.deepEqual(panel.webview.toCc().filter((m) => m.type === 'linkOpenResult'), [{ cc: 1, type: 'linkOpenResult', reqId: 'link-1', result: 'handled' }]);
+  assert.deepEqual(t.fake.shown.map((s) => [s.uri, s.options.selection.start.line]), [['file:///w/a.ts', 1]]);
+});
