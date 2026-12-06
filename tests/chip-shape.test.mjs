@@ -175,3 +175,23 @@ test('a selection in a vscode-remote document gives a selection chip whose data 
   assert.equal(chip.kind, 'selection');
   assert.match(chip.data, /^path: \/workspaces\/p\/a\.ts\n/);
 });
+
+const mapEditor = (uri, selection) => ({ document: { isClosed: false, fileName: '/home/dev/cc/p/a.ts', languageId: 'typescript', uri, getText: () => 'hi' }, selection });
+const toCc = (p) => p.replace('/home/dev/cc', '/workspaces/projects');
+
+// Invariant: outgoing chips carry the cc-side path (data and file-chip key); the title stays the basename.
+test('a file document is chipped with the mapped cc path, in the selection data, the file data and the key', () => {
+  const uri = { scheme: 'file', fsPath: '/home/dev/cc/p/a.ts', toString: () => 'file:///home/dev/cc/p/a.ts' };
+  const sel = shapeEditor(mapEditor(uri, { start: pos(0, 0), end: pos(0, 2) }), toCc);
+  assert.match(sel.data, /^path: \/workspaces\/projects\/p\/a\.ts\n/);
+  const file = shapeEditor(mapEditor(uri, { start: pos(0, 0), end: pos(0, 0) }), toCc);
+  assert.match(file.data, /^path: \/workspaces\/projects\/p\/a\.ts\n/);
+  assert.equal(file.key, '/workspaces/projects/p/a.ts');
+  assert.equal(file.title, 'a.ts');
+});
+
+// Invariant: only `file` documents are mapped.
+test('a non-file document keeps its URI as path even with a mapper', () => {
+  const uri = { scheme: 'untitled', fsPath: 'Untitled-1', toString: () => 'untitled:Untitled-1' };
+  assert.match(shapeEditor(mapEditor(uri, { start: pos(0, 0), end: pos(0, 2) }), () => 'MAPPED').data, /^path: untitled:Untitled-1\n/);
+});

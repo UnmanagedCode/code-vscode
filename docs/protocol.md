@@ -54,6 +54,7 @@ Request `{reqId, op, ...args}`; response `{type: 'result', reqId, ok: true, valu
 - View-only gate: chip ops answer `VIEW_ONLY` without writing when `uiMode === 'view'`, or `'interact'` and `focusSessionId !== sid` (cc's `sessionViewOnly`, `shared/viewOnly.ts`). The gate's only health read is the one at load, so a gated op makes at most one cc call (none when the gate refuses it) and its worst case, the relay's 10 s timeout, stays below the extension's 12 s request timeout. The `health` op itself does a fresh `GET api/health` each time.
 - Codes: cc's pass through (`SESSION_NOT_LIVE`, `INVALID_ARGUMENT`); the relay adds `VIEW_ONLY`, `REQUEST_FAILED` (network error or 10 s timeout) and `HOST_ERROR` (non-2xx with no `code`, or a conductor started without a session id).
 - A file chip (empty selection in a file) is ordinary `setChip` data (path and language only); there is no separate op.
+- In a local window the chip's `path:` field is the path mapped to cc's side by `codeConductor.pathMappings` (`pathMap.toCc`); a file chip's dedupe key is that same path.
 - Chip limits (title 200 characters, data 256 KiB) are cc's `CHIP_TITLE_MAX` / `CHIP_DATA_MAX` in `src/contextChip.ts`, duplicated in `extension/src/chipShape.js`.
 
 ## What reaps a new conductor
@@ -101,6 +102,7 @@ The tab's URL declares `hostOpens=file` (`HOST_OPENS`), so cc posts `linkOpen` t
 
 - `decodeLinkOpen(data)` accepts only a version-1 `linkOpen` whose `reqId` matches the id pattern, `verb` is `open`, `kind` is in `HOST_OPENS`, and whose `target` has a non-empty string `absPath`, a `remoteId` that is a string or `null`, and `line` / `endLine` / `col` / `endCol` each `null` or an integer ≥ 1. A rejected message is not answered (cc then falls through at its deadline). Any tab accepts one, bound or not.
 - The answer goes back through the same tab's `toCc` as `encodeLinkOpenResult(reqId, 'handled' | 'declined')`.
+- In a local window `absPath` is first rewritten by `pathMap.toWindow` (`codeConductor.pathMappings`; the identity in a Remote window or with no match), and every row below, the UNC check included, applies to the resulting path.
 - Decision (`createLinkOpener`, `extension/src/openLink.js`):
 
 | Case | Answer | Opens |
@@ -116,7 +118,7 @@ The tab's URL declares `hostOpens=file` (`HOST_OPENS`), so cc posts `linkOpen` t
 
 - Selection (zero-based, clamped to the file): lines `line`…`endLine ?? line`, whole lines unless `col` (start, 1-based) or `endCol` (inclusive) narrow it; no `line` → no selection. A line past the end clamps to the last line, a column past a line's end to that end.
 - Group: `fileColumn(tabColumn, visibleTextEditors)` (`placement.js`): the first visible text editor's group that is not the cc tab's, else `ViewColumn.Beside` (beside the cc tab, the active editor during the click).
-- An open that fails after `handled` shows `cc: could not open <absPath>: <error>`; cc is not asked again.
+- An open that fails after `handled` shows `cc: could not open <resolved path>: <error>`; cc is not asked again.
 
 ## Webview → cc frame
 

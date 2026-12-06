@@ -40,6 +40,21 @@
           "type": "string",
           "default": "http://127.0.0.1:8787",
           "markdownDescription": "The cc URL as seen from the machine the extension runs on: the local machine by default, also in Remote windows; the remote when `remote.extensionKind` puts the extension there. The code-vscode plugin must be enabled in that cc."
+        },
+        "codeConductor.pathMappings": {
+          "type": "array",
+          "default": [],
+          "scope": "machine-overridable",
+          "items": {
+            "type": "object",
+            "required": ["ccPath", "vscodePath"],
+            "additionalProperties": false,
+            "properties": {
+              "ccPath": { "type": "string", "markdownDescription": "The path prefix as cc reports it (POSIX, absolute), e.g. `/workspaces/projects`." },
+              "vscodePath": { "type": "string", "markdownDescription": "The same folder as this VS Code window reads it: a POSIX or drive path (`C:\\Users\\me\\cc-projects`). A leading `~` or `${userHome}` is expanded." }
+            }
+          },
+          "markdownDescription": "Maps cc's paths to the paths this VS Code window reads, so cc file links open in VS Code and chips carry paths cc can read. Example: `{\"ccPath\": \"/workspaces/projects\", \"vscodePath\": \"~/Desktop/cc-projects\"}`. The longest matching prefix wins; matching is on whole path segments. **Applied in local windows only**: a Remote window (Dev Container, SSH, WSL) ignores it, because a user setting is read there too and cc's paths are already that window's."
         }
       }
     },

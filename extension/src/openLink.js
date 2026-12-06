@@ -20,14 +20,15 @@ const UNC = /^[\\/]{2}/;
  * Otherwise (a local window, or the workspace side, whose folders are `file:` on the remote) it is a `file:` path where the
  * extension runs. `extensionKind`: vscode.ExtensionKind of the side the extension runs on.
  */
-function targetUri(vscode, target, extensionKind) {
+function targetUri(vscode, target, extensionKind, toWindow = (p) => p) {
   if (target.remoteId !== null) return null;
+  const absPath = toWindow(target.absPath);
   // A UNC path would make the stat open an SMB connection (and send the user's NTLM response) to the host it names.
-  if (UNC.test(target.absPath)) return null;
+  if (UNC.test(absPath)) return null;
   const remote = (vscode.workspace.workspaceFolders ?? []).find((f) => f.uri.scheme === REMOTE_SCHEME);
-  if (remote) return target.absPath.startsWith('/') ? remote.uri.with({ path: target.absPath }) : null;
+  if (remote) return absPath.startsWith('/') ? remote.uri.with({ path: absPath }) : null;
   if (vscode.env.remoteName && extensionKind !== vscode.ExtensionKind.Workspace) return null;
-  return vscode.Uri.file(target.absPath);
+  return vscode.Uri.file(absPath);
 }
 
 /** The link's selection in `doc`, zero-based: whole lines unless `col`/`endCol` (inclusive) narrow it, clamped to the file. */
@@ -48,7 +49,7 @@ function selectionIn(vscode, doc, { line, endLine, col, endCol }) {
  * `open(target, tabColumn)` resolves to 'handled' once the file is known to exist (it is then opened beside the cc tab in
  * `tabColumn`, after the answer) or 'declined' without opening anything. It never rejects.
  */
-function createLinkOpener({ vscode, extensionKind }) {
+function createLinkOpener({ vscode, extensionKind, toWindow = (p) => p }) {
   async function isFile(uri) {
     let timer;
     const late = new Promise((resolve) => { timer = setTimeout(() => resolve(false), LINK_STAT_DEADLINE_MS); });
@@ -69,13 +70,13 @@ function createLinkOpener({ vscode, extensionKind }) {
     async open(target, tabColumn) {
       let uri;
       try {
-        uri = targetUri(vscode, target, extensionKind);
+        uri = targetUri(vscode, target, extensionKind, toWindow);
         if (!uri || !(await isFile(uri))) return 'declined';
       } catch {
         return 'declined';
       }
       const column = fileColumn(tabColumn, vscode.window.visibleTextEditors);
-      show(uri, target, column).catch((e) => vscode.window.showErrorMessage(`cc: could not open ${target.absPath}: ${e?.message ?? e}`));
+      show(uri, target, column).catch((e) => vscode.window.showErrorMessage(`cc: could not open ${toWindow(target.absPath)}: ${e?.message ?? e}`));
       return 'handled';
     },
   };

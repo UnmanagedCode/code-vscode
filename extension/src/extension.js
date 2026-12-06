@@ -12,14 +12,17 @@ const { endpoints } = require('./endpoints');
 const { isCcTabButton } = require('./placement');
 const { currentTheme } = require('./theme');
 const { createLinkOpener } = require('./openLink');
+const { createPathMap } = require('./pathMap');
 
 function activate(context, vscode = require('vscode')) {
+  const pathMap = createPathMap({ vscode });
+
   const source = createChipSync({
     onDidChangeTextEditorSelection: vscode.window.onDidChangeTextEditorSelection,
     onDidChangeActiveTextEditor: vscode.window.onDidChangeActiveTextEditor,
     getActiveEditor: () => vscode.window.activeTextEditor,
     getVisibleEditors: () => vscode.window.visibleTextEditors,
-    shape: shapeEditor,
+    shape: (editor) => shapeEditor(editor, pathMap.toCc),
     onChip: (chip) => tabs.onChip(chip),
   });
 
@@ -38,7 +41,7 @@ function activate(context, vscode = require('vscode')) {
     extensionKind: context.extension.extensionKind,
     source,
     takeLegacySessionId: () => takeLegacySessionId(context.workspaceState),
-    opener: createLinkOpener({ vscode, extensionKind: context.extension.extensionKind }),
+    opener: createLinkOpener({ vscode, extensionKind: context.extension.extensionKind, toWindow: pathMap.toWindow }),
   });
 
   const sidebar = createSidebar({
