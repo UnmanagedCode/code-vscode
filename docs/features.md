@@ -72,7 +72,7 @@ One chip per session, always replaced. The tracked editor is the last text edito
 | Editor state | Chip |
 |---|---|
 | Non-empty selection, any document scheme | Selection chip. Title `<basename>:<line>` for one line, `<basename>:<start>-<end> (<n> lines)` otherwise; lines are 1-based; a selection ending at column 0 of a later line excludes that line; a long name is truncated with `…`. Data: `path:` (the file path for `file` documents, mapped to the cc-side path by `codeConductor.pathMappings` in a local window; the URI's path for `vscode-remote` documents, the URI otherwise), `lines:`, `language:`, a blank line, then the selected text. Text past the chip data limit is cut with `… (truncated, <n> chars omitted)`; `path` (over 4096 characters) and `language` (over 256) are shortened with `…`, so the data never exceeds the limit. |
-| Empty selection, `file` or `vscode-remote` scheme, open document | File chip. Title `<basename>`. Data: `path:`, `language:`, a blank line and one line saying the file is open and its contents are not included. The path only: the conductor reads the saved file itself. |
+| Empty selection, `file` or `vscode-remote` scheme, open document | File chip. Title `<basename>`. Data: `path:` (mapped by `codeConductor.pathMappings` in a local window, as for a selection chip; the per-tab dedupe key is that path), `language:`, a blank line and one line saying the file is open and its contents are not included. The path only: the conductor reads the saved file itself. |
 | Empty selection, any other scheme (untitled, output, notebook cells, the original side of a diff) or a closed document | Nothing written; the chip stays. |
 | No active text editor (the cc tab, a terminal, another webview) | Nothing written; the chip stays. |
 

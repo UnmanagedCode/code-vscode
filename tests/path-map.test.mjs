@@ -86,10 +86,20 @@ test('a drive-path vscodePath maps both ways, ignoring separator flavour and dri
   assert.equal(map.toCc('D:\\Users\\dev\\cc-projects\\p\\a.ts'), 'D:\\Users\\dev\\cc-projects\\p\\a.ts');
 });
 
-// Invariant: a POSIX vscodePath is compared case-sensitively.
-test('a POSIX vscodePath does not match a different case', () => {
+// Invariant: POSIX prefixes are compared case-sensitively in both directions (ccPath in toWindow, a POSIX vscodePath in toCc).
+test('a POSIX prefix does not match a different case, either way', () => {
   const { map } = setup([entry(CC, '/home/dev/cc')]);
   assert.equal(map.toCc('/Home/dev/cc/a'), '/Home/dev/cc/a');
+  assert.equal(map.toWindow('/Workspaces/projects/a'), '/Workspaces/projects/a');
+});
+
+// Invariant: a non-array setting value maps nothing, warns once, and never throws in either direction.
+test('a non-array setting warns once and maps nothing', () => {
+  const { map, warnings } = setup('oops');
+  assert.equal(map.toWindow(`${CC}/a`), `${CC}/a`);
+  assert.equal(map.toCc('/home/dev/cc/a'), '/home/dev/cc/a');
+  assert.equal(map.toWindow(`${CC}/b`), `${CC}/b`);
+  assert.equal(warnings().length, 1);
 });
 
 // Invariant: Remote windows ignore the setting entirely (identity, no warning), because the user setting is read there too.

@@ -54,6 +54,7 @@ Request `{reqId, op, ...args}`; response `{type: 'result', reqId, ok: true, valu
 - View-only gate: chip ops answer `VIEW_ONLY` without writing when `uiMode === 'view'`, or `'interact'` and `focusSessionId !== sid` (cc's `sessionViewOnly`, `shared/viewOnly.ts`). The gate's only health read is the one at load, so a gated op makes at most one cc call (none when the gate refuses it) and its worst case, the relay's 10 s timeout, stays below the extension's 12 s request timeout. The `health` op itself does a fresh `GET api/health` each time.
 - Codes: cc's pass through (`SESSION_NOT_LIVE`, `INVALID_ARGUMENT`); the relay adds `VIEW_ONLY`, `REQUEST_FAILED` (network error or 10 s timeout) and `HOST_ERROR` (non-2xx with no `code`, or a conductor started without a session id).
 - A file chip (empty selection in a file) is ordinary `setChip` data (path and language only); there is no separate op.
+- In a local window the chip's `path:` field is the path mapped to cc's side by `codeConductor.pathMappings` (`pathMap.toCc`); a file chip's dedupe key is that same path.
 - Chip limits (title 200 characters, data 256 KiB) are cc's `CHIP_TITLE_MAX` / `CHIP_DATA_MAX` in `src/contextChip.ts`, duplicated in `extension/src/chipShape.js`.
 
 ## What reaps a new conductor
