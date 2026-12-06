@@ -25,6 +25,24 @@ The extension runs a loopback reverse proxy to cc, and the tabs load cc through 
 4. Set `codeConductor.serverUrl` (default `http://127.0.0.1:8787`, cc's standard local URL) to cc as seen from the machine the extension runs on: the local machine by default, also in Remote windows (see "Remote windows").
 5. Run **cc: Open** (or click the editor-title button).
 
+## Path mappings (cc in a container)
+
+When cc runs in a container, its paths (`/workspaces/projects/…`) do not exist on the machine a local VS Code window reads. `codeConductor.pathMappings` maps them, so cc file links open in VS Code and chips carry paths the conductor can read:
+
+```json
+"codeConductor.pathMappings": [
+  { "ccPath": "/workspaces/projects", "vscodePath": "~/Desktop/cc-projects" }
+]
+```
+
+A Windows host uses a drive path: `"vscodePath": "C:\\Users\\me\\cc-projects"`.
+
+- Local windows only. A Remote window (Dev Container, SSH, WSL) ignores the setting: it is a user setting, so a Dev Container window on the same mount reads it too, and there cc's paths are already the window's.
+- Longest prefix wins; whole path segments only; `~` and `${userHome}` expand in `vscodePath`; for drive paths `\` and `/` are alike and the drive letter's case is ignored.
+- Applied on every link and chip, so a change needs no reload. Invalid entries are skipped with one warning.
+
+Details: [docs/features.md](docs/features.md).
+
 ## Supported setups
 
 - A local cc.
@@ -39,8 +57,8 @@ Not exercised in a real Remote window.
 
 - **Dev Container, cc on the Docker host** (VS Code desktop on that machine): the default URL reaches cc. Nothing is needed in `devcontainer.json`.
 - **Install it locally:** `make install` from a host terminal, as in Quick start. If it is installed only on the remote (`customizations.vscode.extensions` in `devcontainer.json`, or `make install` inside the container), VS Code runs it there; the proxy then runs on the remote, resolves `serverUrl` there, and the tab reaches the proxy through `asExternalUri`.
-- **Chips:** a remote document's `path:` is its path on the remote (from the `vscode-remote` URI), and empty-selection file chips work. There is no path mapping: the conductor reads that path where cc runs.
-- **File links:** a cc file link opens the path cc reports, read through the window's remote folder (UI side) or on the side the extension runs (workspace side). There is no path mapping. A path that is missing there, or a project on a remote cc System, goes to cc's own handling. On the UI side of a Remote window with no remote folder open (no folder, or only local ones), every file link goes to cc's own handling: the local disk is never checked for a remote's path. UNC paths (`\\host\share`, `//host/share`) and anything other than a regular file (a directory, a device, a FIFO, a socket) always go to cc's own handling.
+- **Chips:** a remote document's `path:` is its path on the remote (from the `vscode-remote` URI), and empty-selection file chips work. `codeConductor.pathMappings` is ignored in Remote windows, so the path is used as is: the conductor reads it where cc runs.
+- **File links:** a cc file link opens the path cc reports, read through the window's remote folder (UI side) or on the side the extension runs (workspace side); `codeConductor.pathMappings` is ignored in Remote windows. A path that is missing there, or a project on a remote cc System, goes to cc's own handling. On the UI side of a Remote window with no remote folder open (no folder, or only local ones), every file link goes to cc's own handling: the local disk is never checked for a remote's path. UNC paths (`\\host\share`, `//host/share`) and anything other than a regular file (a directory, a device, a FIFO, a socket) always go to cc's own handling.
 
 **cc on the remote** (Remote-SSH, Codespaces, a cc inside the container). Pick one:
 
@@ -61,10 +79,11 @@ Not exercised in a real Remote window.
 - Chips reach only visible cc tabs. A tab shown later gets the chip it missed only if the editor that produced it is still visible and the tab didn't already get it. A cc tab in the same editor group as the file is therefore never caught up from it, and a chip cleared with × does not return on a switch.
 - After a reload, a session tree whose background tab has not been shown yet opens a second tab when picked; the stale tab closes when shown.
 - With cc tabs visible in several groups, the button on a cc tab opens the new tab in the group of the most recently active visible cc tab, because VS Code does not expose which group's button was clicked.
-- Only the primary selection of a multi-cursor selection is chipped; no path mapping for a remote cc.
+- Only the primary selection of a multi-cursor selection is chipped; `codeConductor.pathMappings` applies in local windows only, so a remote cc's paths are never mapped.
 - A never-prompted conductor whose cc tab is closed, or hidden behind another tab at window reload, is reaped by cc after 60 s.
-- A file chip carries the path only; the conductor reads the saved file where cc runs.
-- File links open in VS Code only for paths that exist on the window's side, decided within cc's link deadline; anything else (remote cc Systems, UNC paths, missing paths or ones that are not a regular file, a UI-side Remote window with no remote folder, a slow file system) goes to cc's own handling.
+- A file chip carries the path only; the conductor reads the saved file where cc runs (mapped with `codeConductor.pathMappings` in a local window).
+- cc running natively on Windows (a non-POSIX `ccPath`) is unsupported.
+- File links open in VS Code only for paths that exist on the window's side after path mapping, decided within cc's link deadline; anything else (remote cc Systems, UNC paths, missing paths or ones that are not a regular file, a UI-side Remote window with no remote folder, a slow file system) goes to cc's own handling.
 - Embedded tabs take VS Code's theme by emulating `prefers-color-scheme` inside cc's page and hiding cc's stored choice from reads. This depends on cc's `web/src/app/theme.ts` following `prefers-color-scheme` live when no choice is stored, and on the storage key `code-conductor:theme` (`THEME_STORAGE_KEY` in `plugin/embedTheme.mjs`). If cc changes either, embedded tabs may stop following VS Code's theme; `tests/real-cc-theme.smoke.test.mjs` fails on it. cc's `web/index.html` pre-paint script is not covered: the shim paints first, so it only matters for the first frame if the shim were absent.
 - A reload cc starts itself after a live theme switch can briefly show the theme the tab opened with.
 - Any `vscode-webview:` / `vscode-file:` context that knows the proxy's port can frame everything served through it: cc's whole UI and every plugin. Ordinary web pages cannot, and requests reach cc with their own Origin as they would directly; cc's API is open to whatever reaches its port regardless.

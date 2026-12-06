@@ -84,3 +84,11 @@ test('the side bar view is contributed as a webview view with the id the provide
   assert.match(svg, /^<svg\b/);
   assert.doesNotMatch(svg, /<rect width="512"/, 'no opaque background: the icon is drawn as a mask');
 });
+
+// Invariant: the contributed key is the one the code reads, and its default means "no mapping".
+test('codeConductor.pathMappings is contributed as an array defaulting to none', () => {
+  const { SETTING } = require('../extension/src/pathMap.js');
+  const prop = manifest.contributes.configuration.properties[`codeConductor.${SETTING}`];
+  assert.equal(prop.type, 'array');
+  assert.deepEqual(prop.default, []);
+});

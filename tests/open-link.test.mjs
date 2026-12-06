@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { createFakeVscode, fakeUri, settle } from './fakes/vscode.mjs';
 const require = createRequire(import.meta.url);
 const { createLinkOpener, targetUri, LINK_STAT_DEADLINE_MS } = require('../extension/src/openLink.js');
+const { createPathMap } = require('../extension/src/pathMap.js');
 
 afterEach(() => mock.timers.reset());
 
@@ -226,4 +227,52 @@ test('UI side, Remote window with a vscode-remote folder: the file opens on the 
   assert.equal(await t.opener.open(target(), 1), 'handled');
   await settle();
   assert.deepEqual(t.fake.shown.map((s) => s.uri), [`vscode-remote://ssh-remote+h${FILE}`]);
+});
+
+const mapped = ({ remoteName, folders } = {}) => {
+  const fake = createFakeVscode();
+  fake.config.pathMappings = [{ ccPath: '/workspaces/projects', vscodePath: '/home/dev/cc-projects' }];
+  fake.vscode.workspace.workspaceFolders = folders;
+  fake.vscode.env.remoteName = remoteName;
+  const pathMap = createPathMap({ vscode: fake.vscode, homedir: () => '/home/dev' });
+  const opener = createLinkOpener({ vscode: fake.vscode, extensionKind: fake.vscode.ExtensionKind.UI, toWindow: pathMap.toWindow });
+  return { fake, opener, pathMap };
+};
+
+// Invariant: a mapped cc path opens the window-side file, with the link's placement and range unchanged.
+test('a mapped link opens the window-side file with its range selected', async () => {
+  const t = mapped();
+  t.fake.addFile('/home/dev/cc-projects/p/a.ts', TEXT);
+  assert.equal(await t.opener.open(target({ absPath: '/workspaces/projects/p/a.ts', line: 2, endLine: 3 }), 1), 'handled');
+  await settle();
+  assert.deepEqual(t.fake.shown.map((s) => [s.uri, plain(s.options.selection)]), [['file:///home/dev/cc-projects/p/a.ts', range(1, 0, 2, 5)]]);
+});
+
+// Invariant: a mapped path missing in the window is declined (cc's fallback runs), and the unmapped cc path is never statted.
+test('a mapped link whose window file is missing is declined without statting the cc path', async () => {
+  const t = mapped();
+  t.fake.addFile('/workspaces/projects/p/a.ts', TEXT);
+  const statted = [];
+  const stat = t.fake.vscode.workspace.fs.stat;
+  t.fake.vscode.workspace.fs.stat = (u) => { statted.push(String(u)); return stat(u); };
+  assert.equal(await t.opener.open(target({ absPath: '/workspaces/projects/p/a.ts' }), 1), 'declined');
+  await settle();
+  assert.deepEqual(statted, ['file:///home/dev/cc-projects/p/a.ts']);
+  assert.deepEqual(t.fake.shown, []);
+});
+
+// Invariant: Remote windows behave as without a mapping: the cc path goes to the remote folder's authority.
+test('in a Remote window a configured mapping is ignored and the cc path is read on the remote authority', () => {
+  const folders = [{ uri: fakeUri({ scheme: 'vscode-remote', authority: 'dev-container+abc', path: '/workspaces/projects' }) }];
+  const t = mapped({ remoteName: 'dev-container', folders });
+  const uri = targetUri(t.fake.vscode, target({ absPath: '/workspaces/projects/p/a.ts' }), t.fake.vscode.ExtensionKind.UI, t.pathMap.toWindow);
+  assert.equal(uri.authority, 'dev-container+abc');
+  assert.equal(uri.path, '/workspaces/projects/p/a.ts');
+});
+
+// Invariant: the UNC rule applies to the mapped path, the one that would be statted.
+test('a mapping that resolves to a UNC path is declined', () => {
+  const fake = createFakeVscode();
+  const uri = targetUri(fake.vscode, target({ absPath: '/workspaces/projects/a' }), fake.vscode.ExtensionKind.UI, () => '//host/share/a');
+  assert.equal(uri, null);
 });

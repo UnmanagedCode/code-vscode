@@ -101,6 +101,7 @@ The tab's URL declares `hostOpens=file` (`HOST_OPENS`), so cc posts `linkOpen` t
 
 - `decodeLinkOpen(data)` accepts only a version-1 `linkOpen` whose `reqId` matches the id pattern, `verb` is `open`, `kind` is in `HOST_OPENS`, and whose `target` has a non-empty string `absPath`, a `remoteId` that is a string or `null`, and `line` / `endLine` / `col` / `endCol` each `null` or an integer ≥ 1. A rejected message is not answered (cc then falls through at its deadline). Any tab accepts one, bound or not.
 - The answer goes back through the same tab's `toCc` as `encodeLinkOpenResult(reqId, 'handled' | 'declined')`.
+- In a local window `absPath` is first rewritten by `pathMap.toWindow` (`codeConductor.pathMappings`; the identity in a Remote window or with no match), and every row below, the UNC check included, applies to the resulting path.
 - Decision (`createLinkOpener`, `extension/src/openLink.js`):
 
 | Case | Answer | Opens |
@@ -116,7 +117,7 @@ The tab's URL declares `hostOpens=file` (`HOST_OPENS`), so cc posts `linkOpen` t
 
 - Selection (zero-based, clamped to the file): lines `line`…`endLine ?? line`, whole lines unless `col` (start, 1-based) or `endCol` (inclusive) narrow it; no `line` → no selection. A line past the end clamps to the last line, a column past a line's end to that end.
 - Group: `fileColumn(tabColumn, visibleTextEditors)` (`placement.js`): the first visible text editor's group that is not the cc tab's, else `ViewColumn.Beside` (beside the cc tab, the active editor during the click).
-- An open that fails after `handled` shows `cc: could not open <absPath>: <error>`; cc is not asked again.
+- An open that fails after `handled` shows `cc: could not open <resolved path>: <error>`; cc is not asked again.
 
 ## Webview → cc frame
 

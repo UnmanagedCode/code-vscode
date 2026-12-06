@@ -246,3 +246,25 @@ test('a linkOpen from a tab\'s cc frame opens the file through the real opener a
   assert.deepEqual(panel.webview.toCc().filter((m) => m.type === 'linkOpenResult'), [{ cc: 1, type: 'linkOpenResult', reqId: 'link-1', result: 'handled' }]);
   assert.deepEqual(t.fake.shown.map((s) => [s.uri, s.options.selection.start.line]), [['file:///w/a.ts', 1]]);
 });
+
+// Invariant: extension.js wires the path map into both directions: incoming links and outgoing chips.
+test('with pathMappings set, a linkOpen for the cc path opens the window file and a selection chip carries the cc path', async () => {
+  const t = boot();
+  t.fake.config.pathMappings = [{ ccPath: '/workspaces/projects', vscodePath: '/home/dev/cc-projects' }];
+  t.fake.addFile('/home/dev/cc-projects/a.ts', 'one\ntwo');
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.open();
+  const panel = t.fake.panels[0];
+  panel.webview.ccMessage({ cc: 1, type: 'linkOpen', reqId: 'link-2', verb: 'open', kind: 'file', label: 'a.ts:2', target: { project: null, worktree: null, system: 'local', remoteId: null, root: null, path: 'a.ts', absPath: '/workspaces/projects/a.ts', line: 2, endLine: null, col: null, endCol: null } });
+  await settle();
+  assert.deepEqual(panel.webview.toCc().filter((m) => m.type === 'linkOpenResult'), [{ cc: 1, type: 'linkOpenResult', reqId: 'link-2', result: 'handled' }]);
+  assert.deepEqual(t.fake.shown.map((s) => s.uri), ['file:///home/dev/cc-projects/a.ts']);
+
+  const ed = editor('foo');
+  ed.document.fileName = ed.document.uri.fsPath = '/home/dev/cc-projects/a.ts';
+  const before = t.fake.requests('setChip').length;
+  t.fake.fireSelection(ed);
+  mock.timers.tick(SELECTION_DEBOUNCE_MS);
+  await settle();
+  assert.match(t.fake.requests('setChip').slice(before)[0].data, /^path: \/workspaces\/projects\/a\.ts\n/);
+});
