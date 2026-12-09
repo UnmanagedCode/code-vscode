@@ -100,14 +100,17 @@ cc's host-embedding contract, version 1, as the host sees it (cc's `docs/embeddi
 
 The tab's URL declares `hostOpens=file` (`HOST_OPENS`), so cc posts `linkOpen` to the tab for every `#open/file/` link followed in it (transcript, plugin pane, dock, boot hash) before any cc plugin, and waits up to its `LINK_HOST_TIMEOUT_MS` (cc's `web/src/features/links/hostSlot.ts`) for `linkOpenResult`. The side bar declares nothing and ignores `linkOpen`.
 
-- `decodeLinkOpen(data)` accepts only a version-1 `linkOpen` whose `reqId` matches the id pattern, `verb` is `open`, `kind` is in `HOST_OPENS`, and whose `target` has a non-empty string `absPath`, a `remoteId` that is a string or `null`, and `line` / `endLine` / `col` / `endCol` each `null` or an integer ≥ 1. A rejected message is not answered (cc then falls through at its deadline). Any tab accepts one, bound or not.
+- `decodeLinkOpen(data)` accepts only a version-1 `linkOpen` whose `reqId` matches the id pattern, `verb` is `open`, `kind` is in `HOST_OPENS`, and whose `target` has a non-empty string `absPath`, a non-empty string `system` (the cc System's id; cc's own machine is `local`, `LOCAL_SYSTEM`), a `remoteId` that is a string or `null`, and `line` / `endLine` / `col` / `endCol` each `null` or an integer ≥ 1. A rejected message is not answered (cc then falls through at its deadline). Any tab accepts one, bound or not.
 - The answer goes back through the same tab's `toCc` as `encodeLinkOpenResult(reqId, 'handled' | 'declined')`.
-- In a local window `absPath` is first rewritten by `pathMap.toWindow` (`codeConductor.pathMappings`; the identity in a Remote window or with no match), and every row below, the UNC check included, applies to the resulting path.
+- A target is **remote** when `system` is not `local` (`isRemoteTarget`), whatever its `remoteId`: a remote System's default target has `remoteId: null`.
+- For a local target, in a local window, `absPath` is first rewritten by `pathMap.toWindow` (`codeConductor.pathMappings`; the identity in a Remote window or with no match), and every row below, the UNC check included, applies to the resulting path. A remote target's `absPath` is never rewritten: it is the path on that System's target.
 - Decision (`createLinkOpener`, `extension/src/openLink.js`):
 
 | Case | Answer | Opens |
 |---|---|---|
-| `remoteId !== null` (a project on a remote System) | `declined`, without a stat | nothing |
+| remote target, the window has no `vscode-remote` workspace folder (a local window; the workspace side, whose folders are `file:`; the UI side with no remote folder) | `declined`, without a stat | nothing; no offer |
+| remote target, no `codeConductor.remoteSystems` entry equal on `system`, `remoteId` (`null` included) and `remoteAuthority` = the first `vscode-remote` folder's `uri.authority` (`remoteSystems.isMapped`) | `declined`, without a stat | nothing; offers once per System per activation to map this window (an information message with the action "Map this window to `<system>/<remoteId>`", not awaited: the answer is never delayed) |
+| remote target mapped to this window | the UNC row and the `vscode-remote` rows below, on the unrewritten `absPath` | |
 | `absPath` starts with two slashes or backslashes, in any mix (a UNC path: `\\host\share`, `//host/share`, `\\?\…`), in any window | `declined`, without a URI or stat (no SMB connection) | nothing |
 | the window has a `vscode-remote` workspace folder (UI side of a Remote window) and `absPath` starts with `/` | stat `absPath` on that folder's authority (`folder.uri.with({path})`) | |
 | the same, with a non-POSIX `absPath` | `declined` | nothing |
