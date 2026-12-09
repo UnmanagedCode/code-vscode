@@ -13,9 +13,11 @@ const { isCcTabButton } = require('./placement');
 const { currentTheme } = require('./theme');
 const { createLinkOpener } = require('./openLink');
 const { createPathMap } = require('./pathMap');
+const { createRemoteSystems } = require('./remoteSystems');
 
 function activate(context, vscode = require('vscode')) {
   const pathMap = createPathMap({ vscode });
+  const remoteSystems = createRemoteSystems({ vscode });
 
   const source = createChipSync({
     onDidChangeTextEditorSelection: vscode.window.onDidChangeTextEditorSelection,
@@ -41,7 +43,7 @@ function activate(context, vscode = require('vscode')) {
     extensionKind: context.extension.extensionKind,
     source,
     takeLegacySessionId: () => takeLegacySessionId(context.workspaceState),
-    opener: createLinkOpener({ vscode, extensionKind: context.extension.extensionKind, toWindow: pathMap.toWindow }),
+    opener: createLinkOpener({ vscode, extensionKind: context.extension.extensionKind, toWindow: pathMap.toWindow, remoteSystems }),
   });
 
   const sidebar = createSidebar({
@@ -58,6 +60,7 @@ function activate(context, vscode = require('vscode')) {
     vscode.window.registerWebviewViewProvider(sidebar.VIEW_ID, sidebar.provider, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, tabs.serializer),
     vscode.commands.registerCommand('codeConductor.open', (resource, context) => tabs.open({ fromCcTabButton: isCcTabButton(resource, context) })),
+    vscode.commands.registerCommand('codeConductor.mapWindowToSystem', (system) => remoteSystems.mapWindow(system)),
     { dispose: () => { source.dispose(); tabs.dispose(); sidebar.dispose(); } },
     { dispose: () => { void proxies.dispose(); } },
   );

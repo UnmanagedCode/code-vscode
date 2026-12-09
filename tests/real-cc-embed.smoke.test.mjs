@@ -1,7 +1,9 @@
 // The embedding contract against a scratch cc, through the real webview pipe (extension/media/webview.js), the real renderHtml
 // document, the extension's real proxy and its real ccContract:
-//   RUN_REAL_CC=1 CC_URL=http://127.0.0.1:<port> CHROME_BIN=<chromium binary> npm test
-// With RUN_REAL_CC=1 a missing CC_URL or CHROME_BIN fails instead of skipping. Run it against a scratch cc, never one you use.
+//   RUN_REAL_CC=1 CC_URL=http://127.0.0.1:<port> CHROME_BIN=<chromium binary> CC_CHECKOUT=<that cc's checkout> npm test
+// With RUN_REAL_CC=1 a missing CC_URL, CHROME_BIN or CC_CHECKOUT fails instead of skipping. Run it against a scratch cc, never one
+// you use. CC_CHECKOUT is the scratch cc's source checkout: its reference System provider (src/systems/referenceProvider.ts)
+// serves the remote-System project the link test opens.
 //
 // The host page stands in for a `vscode-webview://` parent: a cross-origin, non-opaque page on its own loopback port. Its origin
 // is not in the proxy's frame-ancestors, so the test browser (only) adds it to the proxy's responses through CDP Fetch; the
@@ -12,7 +14,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { createRequire } from 'node:module';
 import { createRelay } from '../plugin/relayCore.mjs';
 import { launchChrome } from './support/cdp.mjs';
@@ -22,7 +24,7 @@ const require = createRequire(import.meta.url);
 const { createProxy } = require('../extension/src/proxy.js');
 const { renderHtml } = require('../extension/src/webviewChannel.js');
 const { endpoints } = require('../extension/src/endpoints.js');
-const { encode, decode, decodeLinkOpen, encodeLinkOpenResult } = require('../extension/src/ccContract.js');
+const { encode, decode, decodeLinkOpen, encodeLinkOpenResult, LOCAL_SYSTEM } = require('../extension/src/ccContract.js');
 
 const skip = process.env.RUN_REAL_CC === '1' ? false : 'set RUN_REAL_CC=1, CC_URL and CHROME_BIN to run against a scratch cc';
 const cc = (process.env.CC_URL ?? '').replace(/\/+$/, '');
@@ -55,6 +57,8 @@ let urls;
 let webviewScript;
 let linkDir;
 let linkFile;
+// A project on a remote System of the scratch cc (the reference provider with one target), and its file's in-remote path.
+let remoteSys;
 // The paths of every request through the proxy, in order (the CDP Fetch log).
 const fetched = [];
 // The per-render secret the extension would put in the page; the test posts commands to webview.js with it.
@@ -87,6 +91,7 @@ before(async () => {
   if (skip) return;
   if (!process.env.CC_URL) throw new Error('CC_URL is not set: point it at a scratch cc with the code-vscode plugin enabled');
   if (!process.env.CHROME_BIN) throw new Error('CHROME_BIN is not set: point it at a Chromium or chromium-headless-shell binary');
+  if (!process.env.CC_CHECKOUT) throw new Error('CC_CHECKOUT is not set: point it at the scratch cc\'s source checkout');
   proxy = await createProxy({ upstream: new URL(cc).origin, preferredPort: null });
   urls = await realEndpoints();
   relayCall = realRelay();
@@ -94,6 +99,7 @@ before(async () => {
   linkDir = await mkdtemp(join(tmpdir(), 'code-vscode-link-'));
   linkFile = join(linkDir, 'a.ts');
   await writeFile(linkFile, 'one\ntwo\nthree\n');
+  remoteSys = await remoteSystemProject();
   hostServer = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     const send = (type, body) => { res.setHeader('content-type', type); res.end(body); };
@@ -145,7 +151,37 @@ after(async () => {
   await new Promise((r) => (hostServer ? hostServer.close(r) : r()));
   await proxy?.close();
   if (linkDir) await rm(linkDir, { recursive: true, force: true });
+  if (remoteSys) {
+    await ccApi('DELETE', `/api/projects/${remoteSys.project}`, {});
+    await ccApi('DELETE', `/api/settings/systems/${remoteSys.system}`);
+    await rm(remoteSys.root, { recursive: true, force: true });
+  }
 });
+
+/** A cc REST call against the scratch cc; throws with cc's answer unless it is 2xx. */
+async function ccApi(method, path, body) {
+  const res = await fetch(cc + path, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`);
+  return res.json();
+}
+
+/**
+ * Registers a System on the scratch cc served by its reference provider with one target `box` (fenced to a temp root), creates a
+ * project on that target and writes `a.ts` into it. Names are unique per run so a rerun against the same scratch cc never collides.
+ */
+async function remoteSystemProject() {
+  const suffix = `${process.pid}-${Date.now().toString(36)}`;
+  const root = await mkdtemp(join(tmpdir(), 'code-vscode-system-'));
+  const system = `smoke-remote-${suffix}`;
+  const remoteId = 'box';
+  const provider = join(process.env.CC_CHECKOUT, 'src/systems/referenceProvider.ts');
+  await ccApi('POST', '/api/settings/systems', { id: system, label: 'code-vscode smoke', launch: [process.execPath, provider, '--remote', `${remoteId}=${root}`] });
+  const project = `smoke-remote-${suffix}`;
+  const systemPath = posix.join(root, 'proj');
+  await ccApi('POST', '/api/projects', { name: project, system, remoteId, systemPath });
+  await writeFile(join(systemPath, 'a.ts'), 'one\ntwo\nthree\n');
+  return { root, system, remoteId, project, absPath: posix.join(systemPath, 'a.ts') };
+}
 
 const posted = () => browser.evaluate('window.__posted');
 const clearPosted = () => browser.evaluate('window.__posted.length = 0');
@@ -236,10 +272,9 @@ test('the side bar page has no theme toggle and no lens tabs, takes the shim\'s 
 // The cc paths of the link dispatch requested so far.
 const linkCalls = () => fetched.filter((p) => p.startsWith('/api/links/'));
 /** Opens a tab's focus page at an `#open/file/` boot hash for the temp file, line 2; `extra` adds host query params. */
-async function openAtLink(extra = '') {
+async function openAtLink(extra = '', hash = `#open/file/?path=${encodeURIComponent(linkFile)}&line=2`) {
   const sid = await conductor();
   fetched.length = 0;
-  const hash = `#open/file/?path=${encodeURIComponent(linkFile)}&line=2`;
   await open(`kind=focus&sid=${encodeURIComponent(sid)}&hash=${encodeURIComponent(hash)}${extra}`);
 }
 /** Waits up to `ms` for cc's linkOpen through the pipe; null when none came. */
@@ -262,13 +297,13 @@ async function awaitQuery(ms) {
   }
 }
 
-// Invariants: cc asks the declaring tab first, with a target our strict decoder accepts; our handled answer ends cc's dispatch,
-// so no plugin is queried even after cc's deadline.
+// Invariants: cc asks the declaring tab first, with a target our strict decoder accepts (its own machine spelled LOCAL_SYSTEM);
+// our handled answer ends cc's dispatch, so no plugin is queried even after cc's deadline.
 test('a tab declaring hostOpens gets linkOpen for an #open/file/ link, and handled stops cc\'s plugin query', { skip }, async () => {
   await openAtLink();
   const link = await awaitLinkOpen(ANSWER_MS);
   assert.ok(link, 'no linkOpen reached the host');
-  assert.deepEqual({ absPath: link.target.absPath, remoteId: link.target.remoteId, line: link.target.line }, { absPath: linkFile, remoteId: null, line: 2 });
+  assert.deepEqual({ absPath: link.target.absPath, system: link.target.system, remoteId: link.target.remoteId, line: link.target.line }, { absPath: linkFile, system: LOCAL_SYSTEM, remoteId: null, line: 2 });
   await toCc(encodeLinkOpenResult(link.reqId, 'handled'));
   await browser.sleep(LINK_HOST_TIMEOUT_MS + 1000);
   assert.deepEqual(linkCalls(), ['/api/links/resolve']);
@@ -300,4 +335,15 @@ test('a focus page without hostOpens sends no linkOpen and queries cc\'s plugins
   assert.notEqual(await awaitQuery(ANSWER_MS), null, 'no plugin query');
   assert.equal(await awaitLinkOpen(SILENCE_MS), null);
   assert.deepEqual(linkCalls(), ['/api/links/query']);
+});
+
+// Invariant: cc's half of a remote-System link sends exactly what the host's mapping keys on: the System's id and target, and the
+// file's path on that target; the real decoder keeps all three.
+test('a link into a project on a remote System reaches the host with its System, remote and in-remote absPath', { skip }, async () => {
+  await openAtLink('', `#open/file/?project=${encodeURIComponent(remoteSys.project)}&path=a.ts&line=2`);
+  const link = await awaitLinkOpen(ANSWER_MS);
+  assert.ok(link, 'no linkOpen reached the host');
+  assert.deepEqual({ system: link.target.system, remoteId: link.target.remoteId, absPath: link.target.absPath, line: link.target.line },
+    { system: remoteSys.system, remoteId: remoteSys.remoteId, absPath: remoteSys.absPath, line: 2 });
+  await toCc(encodeLinkOpenResult(link.reqId, 'declined'));
 });

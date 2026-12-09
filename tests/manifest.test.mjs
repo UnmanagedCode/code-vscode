@@ -92,3 +92,13 @@ test('codeConductor.pathMappings is contributed as an array defaulting to none',
   assert.equal(prop.type, 'array');
   assert.deepEqual(prop.default, []);
 });
+
+// Invariant: the contributed key is the one remoteSystems.js reads, a user-level list defaulting to no mapping (the authority
+// names a remote from the local side, so it is never a workspace setting).
+test('codeConductor.remoteSystems is contributed as an application-scoped array defaulting to none', () => {
+  const { SETTING } = require('../extension/src/remoteSystems.js');
+  const prop = manifest.contributes.configuration.properties[`codeConductor.${SETTING}`];
+  assert.equal(prop.type, 'array');
+  assert.equal(prop.scope, 'application');
+  assert.deepEqual(prop.default, []);
+});

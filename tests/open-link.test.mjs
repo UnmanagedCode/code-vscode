@@ -5,21 +5,25 @@ import { createFakeVscode, fakeUri, settle } from './fakes/vscode.mjs';
 const require = createRequire(import.meta.url);
 const { createLinkOpener, targetUri, LINK_STAT_DEADLINE_MS } = require('../extension/src/openLink.js');
 const { createPathMap } = require('../extension/src/pathMap.js');
+const { createRemoteSystems } = require('../extension/src/remoteSystems.js');
 
 afterEach(() => mock.timers.reset());
 
 const FILE = '/w/p/a.ts';
 const TEXT = 'one\ntwo two\nthree\nfour';
-const target = (extra = {}) => ({ absPath: FILE, remoteId: null, line: null, endLine: null, col: null, endCol: null, ...extra });
+const target = (extra = {}) => ({ absPath: FILE, system: 'local', remoteId: null, line: null, endLine: null, col: null, endCol: null, ...extra });
 
-function setup({ folders, editors = [], remoteName, side = 'UI' } = {}) {
+function setup({ folders, editors = [], remoteName, side = 'UI', remoteSystems = [] } = {}) {
   const fake = createFakeVscode();
   fake.vscode.workspace.workspaceFolders = folders;
   fake.vscode.window.visibleTextEditors = editors;
   fake.vscode.env.remoteName = remoteName;
-  const opener = createLinkOpener({ vscode: fake.vscode, extensionKind: fake.vscode.ExtensionKind[side] });
+  fake.config.remoteSystems = remoteSystems;
+  const opener = createLinkOpener({ vscode: fake.vscode, extensionKind: fake.vscode.ExtensionKind[side], remoteSystems: createRemoteSystems({ vscode: fake.vscode }) });
   return { fake, opener };
 }
+/** Counts the stats `t` makes (each answers a regular file). */
+const countStats = (t) => { const n = { stats: 0 }; t.fake.fsScript.stat = async () => { n.stats += 1; return { type: 1 }; }; return n; };
 const range = (sl, sc, el, ec) => ({ start: { line: sl, character: sc }, end: { line: el, character: ec } });
 const plain = (r) => ({ start: { ...r.start }, end: { ...r.end } });
 
@@ -28,7 +32,7 @@ test('targetUri is a file: URI of absPath with no folder or with file: folders',
   for (const folders of [undefined, [], [{ uri: fakeUri({ path: '/w' }) }]]) {
     const fake = createFakeVscode();
     fake.vscode.workspace.workspaceFolders = folders;
-    assert.equal(String(targetUri(fake.vscode, target())), `file://${FILE}`);
+    assert.equal(String(targetUri(fake.vscode, target()).uri), `file://${FILE}`);
   }
 });
 
@@ -36,7 +40,7 @@ test('targetUri is a file: URI of absPath with no folder or with file: folders',
 test('targetUri in a Remote window is absPath on the remote folder\'s vscode-remote authority', () => {
   const fake = createFakeVscode();
   fake.vscode.workspace.workspaceFolders = [{ uri: fakeUri({ scheme: 'vscode-remote', authority: 'dev-container+abc', path: '/workspaces/x' }) }];
-  const uri = targetUri(fake.vscode, target());
+  const { uri } = targetUri(fake.vscode, target());
   assert.equal(uri.scheme, 'vscode-remote');
   assert.equal(uri.authority, 'dev-container+abc');
   assert.equal(uri.path, FILE);
@@ -46,19 +50,7 @@ test('targetUri in a Remote window is absPath on the remote folder\'s vscode-rem
 test('targetUri declines a non-POSIX path in a Remote window', () => {
   const fake = createFakeVscode();
   fake.vscode.workspace.workspaceFolders = [{ uri: fakeUri({ scheme: 'vscode-remote', authority: 'ssh-remote+h', path: '/' }) }];
-  assert.equal(targetUri(fake.vscode, target({ absPath: 'C:\\w\\a.ts' })), null);
-});
-
-// Invariant (v1 remote rule): a target on a remote System is never opened by the host; it is declined without touching the disk.
-test('a target on a remote System is declined with no stat and no open', async () => {
-  const t = setup();
-  t.fake.addFile(FILE, TEXT);
-  let stats = 0;
-  t.fake.fsScript.stat = async () => { stats += 1; return { type: 1 }; };
-  assert.equal(await t.opener.open(target({ remoteId: 'r1' }), 1), 'declined');
-  await settle();
-  assert.equal(stats, 0);
-  assert.deepEqual(t.fake.shown, []);
+  assert.equal(targetUri(fake.vscode, target({ absPath: 'C:\\w\\a.ts' })).uri, null);
 });
 
 // Invariant: an existing file is answered handled and shown at the link's range, focused and centred, beside the cc tab.
@@ -169,7 +161,7 @@ test('a UNC absPath is declined with no URI, no stat and no open, in local and R
       const t = setup({ folders });
       let stats = 0;
       t.fake.fsScript.stat = async () => { stats += 1; return { type: 1 }; };
-      assert.equal(targetUri(t.fake.vscode, target({ absPath })), null, absPath);
+      assert.equal(targetUri(t.fake.vscode, target({ absPath })).uri, null, absPath);
       assert.equal(await t.opener.open(target({ absPath }), 1), 'declined', absPath);
       await settle();
       assert.equal(stats, 0, absPath);
@@ -200,7 +192,7 @@ test('UI side, Remote window, no vscode-remote folder: declined with no stat and
     t.fake.addFile(FILE, TEXT);
     let stats = 0;
     t.fake.fsScript.stat = async () => { stats += 1; return { type: 1 }; };
-    assert.equal(targetUri(t.fake.vscode, target(), t.fake.vscode.ExtensionKind.UI), null);
+    assert.equal(targetUri(t.fake.vscode, target(), { extensionKind: t.fake.vscode.ExtensionKind.UI }).uri, null);
     assert.equal(await t.opener.open(target(), 1), 'declined');
     await settle();
     assert.equal(stats, 0);
@@ -213,7 +205,7 @@ test('UI side, Remote window, no vscode-remote folder: declined with no stat and
 test('workspace side, Remote window, file: folders: the file opens through Uri.file', async () => {
   const t = setup({ folders: [{ uri: fakeUri({ path: '/w' }) }], remoteName: 'ssh-remote', side: 'Workspace' });
   t.fake.addFile(FILE, TEXT);
-  assert.equal(String(targetUri(t.fake.vscode, target(), t.fake.vscode.ExtensionKind.Workspace)), `file://${FILE}`);
+  assert.equal(String(targetUri(t.fake.vscode, target(), { extensionKind: t.fake.vscode.ExtensionKind.Workspace }).uri), `file://${FILE}`);
   assert.equal(await t.opener.open(target({ line: 1 }), 1), 'handled');
   await settle();
   assert.deepEqual(t.fake.shown.map((s) => s.uri), [`file://${FILE}`]);
@@ -265,7 +257,7 @@ test('a mapped link whose window file is missing is declined without statting th
 test('in a Remote window a configured mapping is ignored and the cc path is read on the remote authority', () => {
   const folders = [{ uri: fakeUri({ scheme: 'vscode-remote', authority: 'dev-container+abc', path: '/workspaces/projects' }) }];
   const t = mapped({ remoteName: 'dev-container', folders });
-  const uri = targetUri(t.fake.vscode, target({ absPath: '/workspaces/projects/p/a.ts' }), t.fake.vscode.ExtensionKind.UI, t.pathMap.toWindow);
+  const { uri } = targetUri(t.fake.vscode, target({ absPath: '/workspaces/projects/p/a.ts' }), { extensionKind: t.fake.vscode.ExtensionKind.UI, toWindow: t.pathMap.toWindow });
   assert.equal(uri.authority, 'dev-container+abc');
   assert.equal(uri.path, '/workspaces/projects/p/a.ts');
 });
@@ -273,6 +265,128 @@ test('in a Remote window a configured mapping is ignored and the cc path is read
 // Invariant: the UNC rule applies to the mapped path, the one that would be statted.
 test('a mapping that resolves to a UNC path is declined', () => {
   const fake = createFakeVscode();
-  const uri = targetUri(fake.vscode, target({ absPath: '/workspaces/projects/a' }), fake.vscode.ExtensionKind.UI, () => '//host/share/a');
+  const { uri } = targetUri(fake.vscode, target({ absPath: '/workspaces/projects/a' }), { extensionKind: fake.vscode.ExtensionKind.UI, toWindow: () => '//host/share/a' });
   assert.equal(uri, null);
+});
+
+// Remote-System targets (system other than 'local'): opened only through a vscode-remote folder whose authority is mapped to
+// that System in codeConductor.remoteSystems.
+const AUTH = 'attached-container+6363';
+const BOX_PATH = '/.worktrees/test/review-demo/README.md';
+const boxFolder = (authority = AUTH) => fakeUri({ scheme: 'vscode-remote', authority, path: '/app' });
+const boxTarget = (extra = {}) => target({ system: 'docker', remoteId: 'cc-box', absPath: BOX_PATH, ...extra });
+const boxEntry = (extra = {}) => ({ system: 'docker', remoteId: 'cc-box', remoteAuthority: AUTH, ...extra });
+
+// Invariant: a window with no remote authority (local window, or UI side without a remote folder) never opens a remote-System
+// link, never touches the disk, and offers nothing (it could not be mapped).
+test('remote System, no remote folder: declined with no stat and no offer', async () => {
+  for (const [folders, remoteName] of [[undefined, undefined], [[{ uri: fakeUri({ path: '/w' }) }], undefined], [undefined, 'attached-container']]) {
+    const t = setup({ folders, remoteName, remoteSystems: [boxEntry()] });
+    t.fake.addFile(BOX_PATH, TEXT);
+    const n = countStats(t);
+    assert.equal(await t.opener.open(boxTarget(), 1), 'declined');
+    await settle();
+    assert.equal(n.stats, 0);
+    assert.deepEqual(t.fake.shown, []);
+    assert.deepEqual(t.fake.notifications, []);
+  }
+});
+
+// Invariant: the workspace side (file: folders on the remote) has no window authority: declined without a stat, even with a
+// mapping and with the file present where the extension runs.
+test('remote System, workspace side: declined with no stat and no offer', async () => {
+  const t = setup({ folders: [{ uri: fakeUri({ path: '/app' }) }], remoteName: 'attached-container', side: 'Workspace', remoteSystems: [boxEntry()] });
+  t.fake.addFile(BOX_PATH, TEXT);
+  const n = countStats(t);
+  assert.equal(await t.opener.open(boxTarget(), 1), 'declined');
+  await settle();
+  assert.equal(n.stats, 0);
+  assert.deepEqual(t.fake.notifications, []);
+});
+
+// Invariant: an unmapped window declines without a stat and offers the mapping once; the answer does not wait for the offer.
+test('remote System, UI-side remote folder not mapped: declined with no stat, and one offer', async () => {
+  const t = setup({ folders: [{ uri: boxFolder() }], remoteName: 'attached-container' });
+  const n = countStats(t);
+  t.fake.infoScript.push(() => new Promise(() => {})); // the user never answers
+  assert.equal(await t.opener.open(boxTarget(), 1), 'declined');
+  assert.equal(await t.opener.open(boxTarget(), 1), 'declined');
+  await settle();
+  assert.equal(n.stats, 0);
+  assert.deepEqual(t.fake.shown, []);
+  assert.equal(t.fake.notifications.length, 1);
+  assert.match(t.fake.notifications[0].message, /docker\/cc-box/);
+});
+
+// Invariant: a mapping for another authority (another window/container) does not open the link here.
+test('remote System mapped to another authority: declined with no stat', async () => {
+  const t = setup({ folders: [{ uri: boxFolder() }], remoteName: 'attached-container', remoteSystems: [boxEntry({ remoteAuthority: 'attached-container+other' })] });
+  const n = countStats(t);
+  assert.equal(await t.opener.open(boxTarget(), 1), 'declined');
+  await settle();
+  assert.equal(n.stats, 0);
+  assert.deepEqual(t.fake.shown, []);
+});
+
+// Invariant: a mapped window reads the in-remote absPath through its folder's authority, answers handled and shows the range.
+test('remote System mapped to this window: stat and open on the folder\'s authority at absPath, handled', async () => {
+  const t = setup({ folders: [{ uri: boxFolder() }], remoteName: 'attached-container', remoteSystems: [boxEntry()] });
+  t.fake.addFile(boxFolder().with({ path: BOX_PATH }), TEXT);
+  const statted = [];
+  const stat = t.fake.vscode.workspace.fs.stat;
+  t.fake.vscode.workspace.fs.stat = (u) => { statted.push(String(u)); return stat(u); };
+  assert.equal(await t.opener.open(boxTarget({ line: 3 }), 1), 'handled');
+  await settle();
+  assert.deepEqual(statted, [`vscode-remote://${AUTH}${BOX_PATH}`]);
+  assert.deepEqual(t.fake.shown.map((s) => [s.uri, plain(s.options.selection)]), [[`vscode-remote://${AUTH}${BOX_PATH}`, range(2, 0, 2, 5)]]);
+  assert.deepEqual(t.fake.notifications, []);
+});
+
+// Invariant: remoteness is keyed on system: a remote System's default target (remoteId null) needs a mapping with a null
+// remoteId and is no longer read as a local path.
+test('remote System default target (remoteId null): handled when mapped with a null remoteId, declined unmapped', async () => {
+  const folders = [{ uri: boxFolder() }];
+  const mapped = setup({ folders, remoteName: 'attached-container', remoteSystems: [boxEntry({ remoteId: null })] });
+  mapped.fake.addFile(boxFolder().with({ path: BOX_PATH }), TEXT);
+  assert.equal(await mapped.opener.open(boxTarget({ remoteId: null }), 1), 'handled');
+  assert.equal(await mapped.opener.open(boxTarget(), 1), 'declined');
+
+  const unmapped = setup({ folders, remoteName: 'attached-container' });
+  unmapped.fake.addFile(boxFolder().with({ path: BOX_PATH }), TEXT);
+  const n = countStats(unmapped);
+  assert.equal(await unmapped.opener.open(boxTarget({ remoteId: null }), 1), 'declined');
+  await settle();
+  assert.equal(n.stats, 0);
+});
+
+// Invariant: path mapping is for cc-host paths only: a remote-System absPath is used as cc sent it.
+test('toWindow is never applied to a remote-System target', async () => {
+  const fake = createFakeVscode();
+  fake.vscode.workspace.workspaceFolders = [{ uri: boxFolder() }];
+  fake.config.remoteSystems = [boxEntry()];
+  const calls = [];
+  const remoteSystems = createRemoteSystems({ vscode: fake.vscode });
+  const { uri } = targetUri(fake.vscode, boxTarget(), { extensionKind: fake.vscode.ExtensionKind.UI, toWindow: (p) => { calls.push(p); return '/elsewhere'; }, remoteSystems });
+  assert.equal(uri.path, BOX_PATH);
+  assert.deepEqual(calls, []);
+});
+
+// Invariant: a mapping does not lift the UNC and POSIX rules: such a path is declined without a stat.
+test('remote System mapped: a UNC or non-POSIX absPath is declined with no stat', async () => {
+  for (const absPath of ['//host/share/x.ts', '\\\\host\\share\\x.ts', 'C:\\x.ts', 'x.ts']) {
+    const t = setup({ folders: [{ uri: boxFolder() }], remoteName: 'attached-container', remoteSystems: [boxEntry()] });
+    const n = countStats(t);
+    assert.equal(await t.opener.open(boxTarget({ absPath }), 1), 'declined', absPath);
+    await settle();
+    assert.equal(n.stats, 0, absPath);
+  }
+});
+
+// Invariant: a mapped window whose remote lacks the file declines (cc's own handling runs) and makes no offer.
+test('remote System mapped, file missing on the remote: declined, no offer', async () => {
+  const t = setup({ folders: [{ uri: boxFolder() }], remoteName: 'attached-container', remoteSystems: [boxEntry()] });
+  assert.equal(await t.opener.open(boxTarget(), 1), 'declined');
+  await settle();
+  assert.deepEqual(t.fake.shown, []);
+  assert.deepEqual(t.fake.notifications, []);
 });
