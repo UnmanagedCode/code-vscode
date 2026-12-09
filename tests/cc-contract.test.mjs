@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-const { encode, decode, isTopLevel, sidebarParams, focusParams, decodeLinkOpen, encodeLinkOpenResult } = createRequire(import.meta.url)('../extension/src/ccContract.js');
+const { encode, decode, isTopLevel, sidebarParams, focusParams, decodeLinkOpen, encodeLinkOpenResult, isRemoteTarget } = createRequire(import.meta.url)('../extension/src/ccContract.js');
 
 const msg = (type, extra = {}) => ({ cc: 1, type, sessionId: 's1', rootSessionId: 'r1', ...extra });
 
@@ -61,11 +61,25 @@ test('the side bar page parameters carry no hostOpens', () => {
 const target = (extra = {}) => ({ project: 'p', worktree: null, system: 'local', remoteId: null, root: '/w/p', path: 'a.ts', absPath: '/w/p/a.ts', line: 3, endLine: 5, col: 2, endCol: 4, ...extra });
 const linkOpen = (extra = {}) => ({ cc: 1, type: 'linkOpen', reqId: 'link-1', verb: 'open', kind: 'file', label: 'p/a.ts:3-5', target: target(), ...extra });
 
-// Invariant: a well-formed linkOpen decodes to its reqId and the target fields the opener reads, other fields dropped.
+// Invariant: a well-formed linkOpen decodes to its reqId and the target fields the opener reads (the System's identity included),
+// other fields dropped.
 test('decodeLinkOpen accepts a version-1 file linkOpen and keeps the reqId and the target fields the host reads', () => {
-  assert.deepEqual(decodeLinkOpen(linkOpen({ extra: 1 })), { reqId: 'link-1', target: { absPath: '/w/p/a.ts', remoteId: null, line: 3, endLine: 5, col: 2, endCol: 4 } });
-  assert.deepEqual(decodeLinkOpen(linkOpen({ target: target({ remoteId: 'r1', line: null, endLine: null, col: null, endCol: null }) })).target,
-    { absPath: '/w/p/a.ts', remoteId: 'r1', line: null, endLine: null, col: null, endCol: null });
+  assert.deepEqual(decodeLinkOpen(linkOpen({ extra: 1 })), { reqId: 'link-1', target: { absPath: '/w/p/a.ts', system: 'local', remoteId: null, line: 3, endLine: 5, col: 2, endCol: 4 } });
+  assert.deepEqual(decodeLinkOpen(linkOpen({ target: target({ system: 'docker', remoteId: 'r1', line: null, endLine: null, col: null, endCol: null }) })).target,
+    { absPath: '/w/p/a.ts', system: 'docker', remoteId: 'r1', line: null, endLine: null, col: null, endCol: null });
+});
+
+// Invariant: a target without its System's identity is not a link request the host can place: rejected, never guessed local.
+test('decodeLinkOpen rejects a missing, empty or non-string system', () => {
+  for (const system of [undefined, null, '', 5, {}]) assert.equal(decodeLinkOpen(linkOpen({ target: target({ system }) })), null, `system ${String(system)}`);
+});
+
+// Invariant: remoteness is keyed on system, not remoteId: a non-local System's default target (remoteId null) is remote.
+test('isRemoteTarget is true for every System but local, whatever the remoteId', () => {
+  assert.equal(isRemoteTarget({ system: 'local', remoteId: null }), false);
+  assert.equal(isRemoteTarget({ system: 'docker', remoteId: 'cc-box' }), true);
+  assert.equal(isRemoteTarget({ system: 'docker', remoteId: null }), true);
+  assert.equal(isRemoteTarget(decodeLinkOpen(linkOpen({ target: target({ system: 'ssh', remoteId: null }) })).target), true);
 });
 
 // Invariant: the decoder is strict on the envelope and the request: anything else is not a link request (so it is never answered).

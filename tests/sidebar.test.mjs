@@ -83,7 +83,7 @@ test('a linkOpen from the side bar page is ignored and not answered', async () =
   await settle();
   view.webview.ccLoad();
   const before = view.webview.posted.length;
-  view.webview.ccMessage({ cc: 1, type: 'linkOpen', reqId: 'link-1', verb: 'open', kind: 'file', label: 'a', target: { absPath: '/a', remoteId: null, line: null, endLine: null, col: null, endCol: null } });
+  view.webview.ccMessage({ cc: 1, type: 'linkOpen', reqId: 'link-1', verb: 'open', kind: 'file', label: 'a', target: { absPath: '/a', system: 'local', remoteId: null, line: null, endLine: null, col: null, endCol: null } });
   await settle();
   assert.equal(view.webview.posted.length, before);
   assert.deepEqual(t.opened, []);

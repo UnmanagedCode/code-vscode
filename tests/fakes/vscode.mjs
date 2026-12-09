@@ -27,6 +27,12 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
   const messages = [];
   const quickPicks = [];
   const pickScript = [];
+  // Information messages with action items: {message, items}; `infoScript` entries (a value, or a function of the items) are
+  // what each such message resolves to, in order (undefined: dismissed).
+  const notifications = [];
+  const infoScript = [];
+  // Every getConfiguration().update: [key, value, target].
+  const configUpdates = [];
   const statusBars = [];
   const relayLog = [];
   const externalCalls = [];
@@ -139,7 +145,13 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
       },
       showErrorMessage: (m) => messages.push(['error', m]),
       showWarningMessage: (m) => messages.push(['warning', m]),
-      showInformationMessage: (m) => messages.push(['info', m]),
+      showInformationMessage: async (m, ...items) => {
+        messages.push(['info', m]);
+        if (!items.length) return undefined;
+        notifications.push({ message: m, items });
+        const s = infoScript.shift();
+        return typeof s === 'function' ? s(items) : s;
+      },
       onDidChangeTextEditorSelection: selection.on,
       onDidChangeActiveTextEditor: activeEditor.on,
       activeColorTheme: { kind: 2 },
@@ -148,8 +160,9 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
       visibleTextEditors: [],
     },
     commands: { registerCommand: (id, fn) => { commands.set(id, fn); return { dispose() {} }; } },
+    ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
     workspace: {
-      getConfiguration: () => ({ get: (k) => config[k] }),
+      getConfiguration: () => ({ get: (k) => config[k], update: async (k, v, target) => { configUpdates.push([k, v, target]); config[k] = v; } }),
       workspaceFolders: undefined,
       fs: {
         stat: async (uri) => {
@@ -172,6 +185,7 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
 
   return {
     vscode, panels, commands, serializers, viewProviders, makeWebviewView, messages, quickPicks, pickScript, statusBars, relayLog, externalCalls, config, state, makePanel,
+    notifications, infoScript, configUpdates,
     files, fsScript, shown,
     /** Adds a text file (or, with `type`, another entry) at `uri` (a fakeUri or a local path). */
     addFile: (uri, text = '', type = FileType.File) => files.set((typeof uri === 'string' ? fakeUri({ path: uri }) : uri).toString(), { type, text }),

@@ -2,7 +2,7 @@ import { test, mock, beforeEach, afterEach } from 'node:test';
 import net from 'node:net';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { createFakeVscode, settle } from './fakes/vscode.mjs';
+import { createFakeVscode, fakeUri, settle } from './fakes/vscode.mjs';
 const require = createRequire(import.meta.url);
 const { activate } = require('../extension/src/extension.js');
 const { VIEW_TYPE } = require('../extension/src/view.js');
@@ -38,7 +38,7 @@ const editor = (text = 'foo') => ({
 
 test('cc: Open → picker → panel: lists through a new tab\'s relay, binds it to the pick, and a second Open picking the same session reveals it', async () => {
   const t = boot();
-  assert.deepEqual([...t.fake.commands.keys()], ['codeConductor.open']);
+  assert.deepEqual([...t.fake.commands.keys()], ['codeConductor.open', 'codeConductor.mapWindowToSystem']);
   t.fake.pickScript.push(t.pickSid('s1'));
   await t.open();
   assert.equal(t.fake.panels.length, 1);
@@ -267,4 +267,50 @@ test('with pathMappings set, a linkOpen for the cc path opens the window file an
   mock.timers.tick(SELECTION_DEBOUNCE_MS);
   await settle();
   assert.match(t.fake.requests('setChip').slice(before)[0].data, /^path: \/workspaces\/projects\/a\.ts\n/);
+});
+
+// Invariant: end to end through the real activate(): a remote-System link in an unmapped UI-side Remote window is declined and
+// offers a mapping; taking it records this window's authority, and the same link then opens on the remote and is handled.
+test('a remote-System linkOpen is declined with an offer; the offer maps the window; the same link then opens on the remote', async () => {
+  const t = boot();
+  const folder = fakeUri({ scheme: 'vscode-remote', authority: 'attached-container+6363', path: '/app' });
+  t.fake.vscode.workspace.workspaceFolders = [{ uri: folder }];
+  t.fake.vscode.env.remoteName = 'attached-container';
+  t.fake.addFile(folder.with({ path: '/.worktrees/test/review-demo/README.md' }), 'one\ntwo\nthree');
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.open();
+  const panel = t.fake.panels[0];
+  const link = (reqId) => ({ cc: 1, type: 'linkOpen', reqId, verb: 'open', kind: 'file', label: 'README.md:3', target: { project: 'test', worktree: 'review-demo', system: 'docker', remoteId: 'cc-box', root: '/.worktrees/test/review-demo', path: 'README.md', absPath: '/.worktrees/test/review-demo/README.md', line: 3, endLine: null, col: null, endCol: null } });
+  const answers = () => panel.webview.toCc().filter((m) => m.type === 'linkOpenResult').map((m) => [m.reqId, m.result]);
+
+  let accept;
+  t.fake.infoScript.push((items) => new Promise((resolve) => { accept = () => resolve(items[0]); }));
+  panel.webview.ccMessage(link('link-1'));
+  await settle();
+  assert.deepEqual(answers(), [['link-1', 'declined']], 'answered before the offer is taken');
+  assert.equal(t.fake.notifications.length, 1);
+  accept();
+  await settle();
+  assert.deepEqual(t.fake.configUpdates.map(([k, v, target]) => [k, v, target]), [['remoteSystems', [{ system: 'docker', remoteId: 'cc-box', remoteAuthority: 'attached-container+6363' }], t.fake.vscode.ConfigurationTarget.Global]]);
+
+  panel.webview.ccMessage(link('link-2'));
+  await settle();
+  assert.deepEqual(answers(), [['link-1', 'declined'], ['link-2', 'handled']]);
+  assert.deepEqual(t.fake.shown.map((s) => [s.uri, s.options.selection.start.line]), [['vscode-remote://attached-container+6363/.worktrees/test/review-demo/README.md', 2]]);
+});
+
+// Invariant: the palette command is wired to the same mapping: in a mapped-to-nothing window it lists the Systems seen in links.
+test('cc: Map This Window to a cc System picks from the Systems seen and records this window', async () => {
+  const t = boot();
+  const folder = fakeUri({ scheme: 'vscode-remote', authority: 'ssh-remote+h', path: '/w' });
+  t.fake.vscode.workspace.workspaceFolders = [{ uri: folder }];
+  t.fake.vscode.env.remoteName = 'ssh-remote';
+  t.fake.pickScript.push(t.pickSid('s1'));
+  await t.open();
+  t.fake.panels[0].webview.ccMessage({ cc: 1, type: 'linkOpen', reqId: 'l1', verb: 'open', kind: 'file', label: 'a', target: { system: 'ssh', remoteId: null, absPath: '/w/a.ts', line: null, endLine: null, col: null, endCol: null } });
+  await settle();
+  t.fake.pickScript.push((items) => items[0]);
+  await t.fake.commands.get('codeConductor.mapWindowToSystem')();
+  assert.deepEqual(t.fake.quickPicks.at(-1).items.map((i) => i.label), ['ssh/(default)']);
+  assert.deepEqual(t.fake.config.remoteSystems, [{ system: 'ssh', remoteId: null, remoteAuthority: 'ssh-remote+h' }]);
 });

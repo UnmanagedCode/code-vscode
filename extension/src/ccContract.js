@@ -19,6 +19,8 @@ const LINK_RESULTS = { handled: 'handled', declined: 'declined' };
 const SIDEBAR_LENSES = ['conductors'];
 // The `#open/<kind>/` link kinds a tab's focus page hands to the host (`hostOpens`); the side bar page shows no links, so declares none.
 const HOST_OPENS = ['file'];
+// The `system` of a target on cc's own machine (cc's LOCAL_SYSTEM_ID); any other System is remote.
+const LOCAL_SYSTEM = 'local';
 
 /** Query parameters that make cc's page the side bar: no theme toggle (the host owns the theme), only `SIDEBAR_LENSES`. */
 function sidebarParams() {
@@ -54,18 +56,25 @@ const lineNumber = (n) => n === null || (Number.isSafeInteger(n) && n >= 1);
 
 /**
  * A `linkOpen` for a kind in `HOST_OPENS` as `{reqId, target}`, or null unless it is a version-1 `linkOpen` with a
- * well-formed `reqId`, verb `open`, a declared kind and a file target whose `absPath` is a non-empty string, `remoteId` a string
- * or null, and every line/column null or an integer ≥ 1. `target` keeps only the fields the host reads; other fields are ignored.
+ * well-formed `reqId`, verb `open`, a declared kind and a file target whose `absPath` and `system` are non-empty strings, `remoteId`
+ * a string or null, and every line/column null or an integer ≥ 1. `target` keeps only the fields the host reads; other fields
+ * are ignored.
  */
 function decodeLinkOpen(data) {
   if (!isObject(data) || data.cc !== ENVELOPE_VERSION || data.type !== TYPES.linkOpen) return null;
   if (typeof data.reqId !== 'string' || !LINK_REQ_ID.test(data.reqId)) return null;
   if (data.verb !== 'open' || !HOST_OPENS.includes(data.kind) || !isObject(data.target)) return null;
-  const { absPath, remoteId = undefined, line = null, endLine = null, col = null, endCol = null } = data.target;
+  const { absPath, system, remoteId = undefined, line = null, endLine = null, col = null, endCol = null } = data.target;
   if (typeof absPath !== 'string' || absPath === '') return null;
+  if (typeof system !== 'string' || system === '') return null;
   if (remoteId !== null && typeof remoteId !== 'string') return null;
   if (![line, endLine, col, endCol].every(lineNumber)) return null;
-  return { reqId: data.reqId, target: { absPath, remoteId, line, endLine, col, endCol } };
+  return { reqId: data.reqId, target: { absPath, system, remoteId, line, endLine, col, endCol } };
+}
+
+/** Whether a decoded link target lies on a cc System other than cc's own machine (whatever its `remoteId`, null included). */
+function isRemoteTarget(target) {
+  return target.system !== LOCAL_SYSTEM;
 }
 
 /** The host's answer to the `linkOpen` `reqId`: `result` is one of `LINK_RESULTS`. */
@@ -79,6 +88,6 @@ function isTopLevel({ sessionId, rootSessionId }) {
 }
 
 module.exports = {
-  ENVELOPE_VERSION, TYPES, SESSION_ID, LINK_RESULTS, SIDEBAR_LENSES, HOST_OPENS,
-  sidebarParams, focusParams, encode, decode, decodeLinkOpen, encodeLinkOpenResult, isTopLevel,
+  ENVELOPE_VERSION, TYPES, SESSION_ID, LINK_RESULTS, SIDEBAR_LENSES, HOST_OPENS, LOCAL_SYSTEM,
+  sidebarParams, focusParams, encode, decode, decodeLinkOpen, encodeLinkOpenResult, isRemoteTarget, isTopLevel,
 };
