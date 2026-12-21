@@ -37,6 +37,7 @@ When cc runs in a container, its paths (`/workspaces/projects/…`) do not exist
 
 A Windows host uses a drive path: `"vscodePath": "C:\\Users\\me\\cc-projects"`.
 
+- Also converts a local window's folders into the paths of the side bar's Projects-lens scope (see "Map a window to a cc System").
 - Local windows only. A Remote window (Dev Container, SSH, WSL) ignores the setting: it is a user setting, so a Dev Container window on the same mount reads it too, and there cc's paths are already the window's.
 - Longest prefix wins; whole path segments only; `~` and `${userHome}` expand in `vscodePath`; for drive paths `\` and `/` are alike and the drive letter's case is ignored.
 - Applied on every link and chip, so a change needs no reload. Invalid entries are skipped with one warning.

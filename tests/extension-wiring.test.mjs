@@ -312,15 +312,15 @@ test('cc: Map This Window to a cc System picks from cc\'s Systems and the System
   t.fake.vscode.env.remoteName = 'ssh-remote';
   t.fake.pickScript.push(t.pickSid('s1'));
   await t.open();
-  t.fake.panels[0].webview.ccMessage({ cc: 1, type: 'linkOpen', reqId: 'l1', verb: 'open', kind: 'file', label: 'a', target: { system: 'ssh', remoteId: null, absPath: '/w/a.ts', line: null, endLine: null, col: null, endCol: null } });
+  t.fake.panels[0].webview.ccMessage({ cc: 1, type: 'linkOpen', reqId: 'l1', verb: 'open', kind: 'file', label: 'a', target: { system: 'podman', remoteId: null, absPath: '/w/a.ts', line: null, endLine: null, col: null, endCol: null } });
   await settle();
-  t.fake.pickScript.push((items) => items.find((i) => i.label === 'ssh/(default)'));
+  t.fake.pickScript.push((items) => items.find((i) => i.label === 'podman/(default)'));
   const mapping = t.fake.commands.get('codeConductor.mapWindowToSystem')();
   for (let i = 0; i < 20 && !t.fake.quickPicks.length; i += 1) await settle();
   await mapping;
   assert.deepEqual(t.fake.executed, [['codeConductor.sidebar.focus']]);
-  assert.deepEqual(t.fake.quickPicks.at(-1).items.map((i) => i.label), ['local/(default)', 'ssh/(default)', 'ssh/h']);
-  assert.deepEqual(t.fake.config.systems, [{ system: 'ssh', remoteId: null, remoteAuthority: 'ssh-remote+h' }]);
+  assert.deepEqual(t.fake.quickPicks.at(-1).items.map((i) => i.label), ['local/(default)', 'ssh/(default)', 'ssh/h', 'podman/(default)']);
+  assert.deepEqual(t.fake.config.systems, [{ system: 'podman', remoteId: null, remoteAuthority: 'ssh-remote+h' }]);
 });
 
 const sidebarSrc = (view) => new URL(/id="cc" data-src="([^"]*)"/.exec(view.webview.html)[1].replaceAll('&amp;', '&'));

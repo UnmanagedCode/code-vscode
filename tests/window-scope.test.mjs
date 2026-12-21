@@ -12,13 +12,15 @@ const local = { system: 'local', remoteId: null };
 const file = (path) => ({ uri: fakeUri({ path }) });
 const remote = (path, authority = AUTH) => ({ uri: fakeUri({ scheme: 'vscode-remote', authority, path }) });
 
-function setup({ remoteName, folders, setting, extensionKind = 1, toCc = (p) => `/cc${p}` } = {}) {
+function setup({ remoteName, folders, setting, extensionKind = 1, toCc } = {}) {
   const fake = createFakeVscode();
   fake.vscode.env.remoteName = remoteName;
   fake.vscode.workspace.workspaceFolders = folders;
   if (setting) fake.config.systems = setting;
   const systems = createSystems({ vscode: fake.vscode, extensionKind, relay: async () => ({ ok: false, code: 'X', error: 'x' }) });
-  const scope = createWindowScope({ vscode: fake.vscode, systems, toCc });
+  // The default toCc prefixes the path with the current `codeConductor.pathMappings` value, so a mapping change moves the paths.
+  const prefix = () => fake.config.pathMappings ?? '/cc';
+  const scope = createWindowScope({ vscode: fake.vscode, systems, toCc: toCc ?? ((p) => `${prefix()}${p}`) });
   const seen = [];
   scope.onDidChange((s) => seen.push(s));
   return { fake, scope, seen };
@@ -81,6 +83,13 @@ test('a change to codeConductor.systems, codeConductor.pathMappings or the works
   t.fake.fireConfig('systems');
   t.fake.fireConfig('pathMappings');
   assert.equal(t.seen.length, 1);
+  t.fake.config.pathMappings = '/mapped';
+  t.fake.fireConfig('pathMappings');
+  assert.deepEqual(t.seen[1], { system: 'local', remoteId: null, paths: ['/mapped/a'] });
+  t.fake.config.pathMappings = '/cc';
+  t.fake.fireConfig('pathMappings');
+  assert.equal(t.seen.length, 3);
+  t.seen.length = 1;
   t.fake.setFolders([file('/a'), file('/b')]);
   assert.deepEqual(t.seen[1].paths, ['/cc/a', '/cc/b']);
   t.fake.setFolders([file('/a'), file('/b')]);

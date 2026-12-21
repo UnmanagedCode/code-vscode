@@ -133,6 +133,6 @@ The tab's URL declares `hostOpens=file` (`HOST_OPENS`), so cc posts `linkOpen` t
 
 ## cc routes relied on
 
-`GET /api/instances` (fields `id`, `sessionId`, `project`, `conducted`, `status`, `displayLabel`), `POST /api/instances`, `GET /api/health` (`uiMode`, `focus.sessionId`), `PUT`/`DELETE /api/sessions/:sid/chip`, and the plugin proxy. The gated smoke test (`tests/real-cc.smoke.test.mjs`) catches drift.
+`GET /api/instances` (fields `id`, `sessionId`, `project`, `conducted`, `status`, `displayLabel`), `POST /api/instances`, `GET /api/health` (`uiMode`, `focus.sessionId`), `PUT`/`DELETE /api/sessions/:sid/chip`, `GET /api/settings/systems` (the registered Systems, each with the `projects` naming it; 501 `SYSTEMS_UNAVAILABLE` without the Systems feature), `GET /api/systems/:id/remotes` (one System's target enumeration, always 200 with a `state`), and the plugin proxy. The gated smoke test (`tests/real-cc.smoke.test.mjs`) catches drift.
 
 Theme: cc's `web/src/app/theme.ts` (reads `prefers-color-scheme: dark` through `matchMedia`, listens to its `change`, reads the choice from `localStorage['code-conductor:theme']`), and the sidebar theme toggle (`button[aria-label="Dark theme"|"Light theme"]`, probed by the smoke test). `tests/real-cc-theme.smoke.test.mjs` catches drift in these; the `web/index.html` pre-paint script is not pinned (the shim paints first).

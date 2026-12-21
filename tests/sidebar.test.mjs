@@ -11,10 +11,10 @@ const { sidebarParams } = require('../extension/src/ccContract.js');
 const sidebarUrl = (scope) => `${BASE}?${new URLSearchParams({ ...Object.fromEntries(sidebarParams(scope)), theme: 'dark' })}`;
 const SCOPE = { system: 'docker', remoteId: 'cc-box', paths: ['/app'] };
 
-function setup({ endpointsFail = false, scope: initial = null } = {}) {
+function setup({ endpointsFail = false, scope: initial = null, gate = null } = {}) {
   const fake = createFakeVscode();
   // The window scope: `set(next)` changes it and notifies, as windowScope.js does on a change.
-  const scope = { value: initial, fns: [], current: () => scope.value, onDidChange: (fn) => { scope.fns.push(fn); return { dispose() {} }; }, set(next) { scope.value = next; scope.fns.forEach((fn) => fn(next)); } };
+  const scope = { value: initial, fns: [], current: () => scope.value, onDidChange: (fn) => { scope.fns.push(fn); return { dispose() { scope.fns = scope.fns.filter((f) => f !== fn); } }; }, set(next) { scope.value = next; scope.fns.forEach((fn) => fn(next)); } };
   const opened = [];
   let lookups = 0;
   const sidebar = createSidebar({
@@ -22,6 +22,7 @@ function setup({ endpointsFail = false, scope: initial = null } = {}) {
     getTheme: () => 'dark',
     endpoints: async () => {
       lookups += 1;
+      if (gate) await gate();
       if (endpointsFail) throw new Error('bad url');
       return { serverUrl: 'http://127.0.0.1:8787', ccOrigin: 'http://127.0.0.1:50000', relayUrl: 'http://127.0.0.1:50000/plugins/code-vscode/relay', sidebarUrl };
     },
@@ -299,4 +300,34 @@ test('request answers RELAY_TIMEOUT when the relay never becomes ready, and REQU
     mock.timers.tick(50);
   } finally { mock.timers.reset(); }
   assert.equal((await noView).code, 'REQUEST_FAILED');
+});
+
+// B6, B7
+test('a connect superseded by a lens-set flip never loads: only the newer URL is rendered', async () => {
+  const releases = [];
+  const t = setup({ gate: () => new Promise((resolve) => releases.push(resolve)) });
+  const view = t.fake.makeWebviewView();
+  const renders = [];
+  const d = Object.getOwnPropertyDescriptor(view.webview, 'html');
+  Object.defineProperty(view.webview, 'html', { get: d.get, set: (v) => { if (v.includes('id="cc"')) renders.push(v); d.set(v); } });
+  t.sidebar.provider.resolveWebviewView(view);
+  await settle();
+  assert.equal(releases.length, 1);
+  t.scope.set(SCOPE); // the lens set flips while the first lookup is still pending
+  await settle();
+  assert.equal(releases.length, 2);
+  releases[1]();
+  await settle();
+  releases[0](); // the first lookup answers late
+  await settle();
+  assert.equal(renders.length, 1);
+  assert.equal(htmlSrc(view), sidebarUrl(SCOPE));
+});
+
+// B7
+test('disposing the side bar releases its scope subscription', async () => {
+  const t = setup({ scope: SCOPE });
+  assert.equal(t.scope.fns.length, 1);
+  t.sidebar.dispose();
+  assert.equal(t.scope.fns.length, 0);
 });

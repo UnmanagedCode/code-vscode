@@ -394,9 +394,11 @@ test('remote System mapped, file missing on the remote: declined, no offer', asy
 // B4
 test('a local window\'s null entry for a System never opens that System\'s links, and a Remote window opens only the System its entry names', async () => {
   const folders = [{ uri: boxFolder() }];
-  const nullEntry = setup({ folders: [{ uri: fakeUri({ path: '/w' }) }], systems: [boxEntry({ remoteAuthority: null })] });
-  nullEntry.fake.addFile(BOX_PATH, TEXT);
-  assert.equal(await nullEntry.opener.open(boxTarget(), 1), 'declined');
+  // A Remote window whose only entry for the System is the local windows' null one: isMapped is reached and refuses.
+  const nullOnly = setup({ folders, remoteName: 'attached-container', systems: [boxEntry({ remoteAuthority: null })] });
+  nullOnly.fake.addFile(boxFolder().with({ path: BOX_PATH }), TEXT);
+  assert.equal(await nullOnly.opener.open(boxTarget(), 1), 'declined');
+  assert.equal(nullOnly.fake.notifications.length, 1, 'declined at the mapping check, which offers');
 
   const other = setup({ folders, remoteName: 'attached-container', systems: [boxEntry({ system: 'ssh', remoteId: null })] });
   other.fake.addFile(boxFolder().with({ path: BOX_PATH }), TEXT);
