@@ -2,7 +2,7 @@
   "name": "code-vscode",
   "displayName": "Code Conductor",
   "description": "Shows cc conductor sessions in VS Code editor tabs and turns the editor selection, or the active file, into its context chip.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "code-conductor",
   "license": "UNLICENSED",
   "private": true,
@@ -60,7 +60,7 @@
           },
           "markdownDescription": "Maps cc's paths to the paths this VS Code window reads, so cc file links open in VS Code and chips carry paths cc can read. Example: `{\"ccPath\": \"/workspaces/projects\", \"vscodePath\": \"~/Desktop/cc-projects\"}`. The longest matching prefix wins; matching is on whole path segments. **Applied in local windows only**: a Remote window (Dev Container, SSH, WSL) ignores it, because a user setting is read there too and cc's paths are already that window's."
         },
-        "codeConductor.remoteSystems": {
+        "codeConductor.systems": {
           "type": "array",
           "default": [],
           "scope": "application",
@@ -69,12 +69,12 @@
             "required": ["system", "remoteId", "remoteAuthority"],
             "additionalProperties": false,
             "properties": {
-              "system": { "type": "string", "markdownDescription": "The cc System's id, as in cc's Settings → Systems (e.g. `docker`)." },
+              "system": { "type": "string", "markdownDescription": "The cc System's id, as in cc's Settings → Systems (e.g. `docker`; `local` for cc's own machine)." },
               "remoteId": { "type": ["string", "null"], "markdownDescription": "The System's target (e.g. a container name such as `cc-box`), or `null` for the provider's default target." },
-              "remoteAuthority": { "type": "string", "markdownDescription": "The VS Code remote authority of a window attached to that target (e.g. `attached-container+…`). Recorded by **cc: Map This Window to a cc System**, not typed by hand." }
+              "remoteAuthority": { "type": ["string", "null"], "markdownDescription": "The window's VS Code remote authority (e.g. `attached-container+…`), or `null` for local windows. Recorded by **cc: Map This Window to a cc System**, not typed by hand." }
             }
           },
-          "markdownDescription": "Maps cc Systems to the VS Code Remote windows attached to them. A cc file link into a project on a remote cc System opens in VS Code only in a window whose remote folder's authority is listed here for that System (`system` and `remoteId`); otherwise cc handles it, and VS Code offers to map the window. Add entries with **cc: Map This Window to a cc System**. User settings only."
+          "markdownDescription": "Maps VS Code windows to the cc System they work on: one entry per window (`remoteAuthority`; `null` is every local window). In a mapped window the Code Conductor side bar adds cc's Projects lens, listing only that System's projects inside the window's folders, and a cc file link into a project on a remote cc System opens in VS Code only in a Remote window mapped to that System (`system` and `remoteId`). Add entries with **cc: Map This Window to a cc System**. User settings only."
         }
       }
     },
@@ -84,12 +84,6 @@
           "command": "codeConductor.open",
           "group": "navigation",
           "when": "activeEditor == workbench.editors.files.textFileEditor || activeEditor == workbench.editors.textResourceEditor || activeWebviewPanelId == 'codeConductor.session'"
-        }
-      ],
-      "commandPalette": [
-        {
-          "command": "codeConductor.mapWindowToSystem",
-          "when": "remoteName"
         }
       ]
     },

@@ -188,3 +188,35 @@ test('start() reports a failed health read, and the gate then refuses chip write
   assert.equal(h.last().code, 'REQUEST_FAILED');
   assert.equal(h.cc.calls.some((c) => c.method === 'PUT'), false);
 });
+
+// B3
+test('listSystems GETs api/settings/systems and returns its systems; cc\'s SYSTEMS_UNAVAILABLE passes through', async () => {
+  const systems = [{ id: 'local', label: 'This machine', projects: [] }];
+  const h = harness({ 'GET /api/settings/systems': { json: { systems } } });
+  await h.send({ reqId: '1', op: 'listSystems' });
+  assert.deepEqual(h.last(), { type: 'result', reqId: '1', ok: true, value: systems });
+  assert.equal(h.cc.calls.length, 1);
+
+  const off = harness({ 'GET /api/settings/systems': { status: 501, json: { code: 'SYSTEMS_UNAVAILABLE', error: 'off' } } });
+  await off.send({ reqId: '2', op: 'listSystems' });
+  assert.equal(off.last().ok, false);
+  assert.equal(off.last().code, 'SYSTEMS_UNAVAILABLE');
+
+  const odd = harness({ 'GET /api/settings/systems': { json: {} } });
+  await odd.send({ reqId: '3', op: 'listSystems' });
+  assert.equal(odd.last().code, 'HOST_ERROR');
+});
+
+// B3
+test('listRemotes GETs api/systems/<id>/remotes with the id encoded and returns cc\'s body; a missing or empty system is INVALID_ARGUMENT with no cc call', async () => {
+  const body = { system: 'a b', label: 'A', state: 'listed', remoteIds: ['x'] };
+  const h = harness({ 'GET /api/systems/a%20b/remotes': { json: body } });
+  await h.send({ reqId: '1', op: 'listRemotes', system: 'a b' });
+  assert.deepEqual(h.last(), { type: 'result', reqId: '1', ok: true, value: body });
+  assert.equal(h.cc.calls.length, 1);
+  for (const [i, system] of [undefined, '', 5].entries()) {
+    await h.send({ reqId: `bad${i}`, op: 'listRemotes', system });
+    assert.equal(h.last().code, 'INVALID_ARGUMENT');
+  }
+  assert.equal(h.cc.calls.length, 1);
+});

@@ -3,7 +3,7 @@
 
 const { fileColumn } = require('./placement');
 const { isRemoteTarget } = require('./ccContract');
-const { remoteFolder } = require('./remoteSystems');
+const { remoteFolder } = require('./systems');
 
 /**
  * How long the existence check may take before the link is declined. Kept below cc's `LINK_HOST_TIMEOUT_MS`
@@ -18,19 +18,19 @@ const UNC = /^[\\/]{2}/;
  * Where to read `target` in this window: `{uri, path}` (`path` is the path the user is told about), or `{uri: null}` to decline,
  * with `offer: true` when the window could open it once mapped to the target's System. Never opened here: a UNC path.
  * - A target on a remote cc System (`isRemoteTarget`) is read only through the window's `vscode-remote` folder, and only when
- *   `remoteSystems` maps that folder's authority to the target's System; `toWindow` is never applied (it maps cc-host paths).
+ *   `systems` maps that folder's authority to the target's System; `toWindow` is never applied (it maps cc-host paths).
  * - Any other target: `toWindow(absPath)`. In a window with a remote folder the POSIX path is read through that folder's
  *   authority. On the UI side of a Remote window with no remote folder the link is declined: a `file:` path would resolve on the
  *   local disk, not the remote. Otherwise (a local window, or the workspace side, whose folders are `file:` on the remote) it is
  *   a `file:` path where the extension runs.
  * `extensionKind`: vscode.ExtensionKind of the side the extension runs on.
  */
-function targetUri(vscode, target, { extensionKind, toWindow = (p) => p, remoteSystems } = {}) {
+function targetUri(vscode, target, { extensionKind, toWindow = (p) => p, systems } = {}) {
   const decline = { uri: null };
   const remote = remoteFolder(vscode);
   if (isRemoteTarget(target)) {
     if (!remote) return decline;
-    if (!remoteSystems.isMapped(target, remote.uri.authority)) return { uri: null, offer: true };
+    if (!systems.isMapped(target, remote.uri.authority)) return { uri: null, offer: true };
   }
   const absPath = isRemoteTarget(target) ? target.absPath : toWindow(target.absPath);
   // A UNC path would make the stat open an SMB connection (and send the user's NTLM response) to the host it names.
@@ -54,13 +54,13 @@ function selectionIn(vscode, doc, { line, endLine, col, endCol }) {
 /**
  * deps: vscode (workspace.workspaceFolders / fs.stat / openTextDocument, window.showTextDocument / visibleTextEditors /
  * showErrorMessage, env.remoteName, Uri.file, Range, FileType, ViewColumn, TextEditorRevealType, ExtensionKind), extensionKind —
- * the side the extension runs on (context.extension.extensionKind), toWindow — pathMap.toWindow, remoteSystems —
- * remoteSystems.js createRemoteSystems (isMapped, offer).
+ * the side the extension runs on (context.extension.extensionKind), toWindow — pathMap.toWindow, systems —
+ * systems.js createSystems (isMapped, offer).
  * `open(target, tabColumn)` resolves to 'handled' once the file is known to exist (it is then opened beside the cc tab in
  * `tabColumn`, after the answer) or 'declined' without opening anything; a remote-System link declined only for want of a
  * mapping also offers one (not awaited). It never rejects.
  */
-function createLinkOpener({ vscode, extensionKind, toWindow = (p) => p, remoteSystems }) {
+function createLinkOpener({ vscode, extensionKind, toWindow = (p) => p, systems }) {
   async function isFile(uri) {
     let timer;
     const late = new Promise((resolve) => { timer = setTimeout(() => resolve(false), LINK_STAT_DEADLINE_MS); });
@@ -81,8 +81,8 @@ function createLinkOpener({ vscode, extensionKind, toWindow = (p) => p, remoteSy
     async open(target, tabColumn) {
       let where;
       try {
-        where = targetUri(vscode, target, { extensionKind, toWindow, remoteSystems });
-        if (where.offer) remoteSystems.offer(target);
+        where = targetUri(vscode, target, { extensionKind, toWindow, systems });
+        if (where.offer) systems.offer(target);
         if (!where.uri || !(await isFile(where.uri))) return 'declined';
       } catch {
         return 'declined';

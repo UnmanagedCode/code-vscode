@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-const { encode, decode, isTopLevel, sidebarParams, focusParams, decodeLinkOpen, encodeLinkOpenResult, isRemoteTarget } = createRequire(import.meta.url)('../extension/src/ccContract.js');
+const { encode, decode, isTopLevel, sidebarParams, makeProjectsScope, encodeProjectsScope, focusParams, decodeLinkOpen, encodeLinkOpenResult, isRemoteTarget } = createRequire(import.meta.url)('../extension/src/ccContract.js');
 
 const msg = (type, extra = {}) => ({ cc: 1, type, sessionId: 's1', rootSessionId: 'r1', ...extra });
 
@@ -39,13 +39,42 @@ test('a session is top-level exactly when it is its own root', () => {
   assert.equal(isTopLevel({ sessionId: 'w', rootSessionId: 'a' }), false);
 });
 
-// Invariant B1: the side bar's page parameters live in one place.
-test('the side bar page is the sidebar view with only the Conductors lens, no theme toggle, and no hostViews', () => {
-  const p = sidebarParams();
-  assert.equal(p.get('view'), 'sidebar');
-  assert.equal(p.get('lenses'), 'conductors');
+// B6: the side bar's page parameters live in one place.
+test('without a scope the side bar page is the sidebar view with only the Conductors lens, no theme toggle, no hostViews and no projectsScope', () => {
+  for (const p of [sidebarParams(), sidebarParams(null)]) {
+    assert.equal(p.get('view'), 'sidebar');
+    assert.equal(p.get('lenses'), 'conductors');
+    assert.equal(p.get('themeToggle'), '0');
+    assert.equal(p.has('hostViews'), false);
+    assert.equal(p.has('projectsScope'), false);
+  }
+});
+
+// B6
+test('with a scope the side bar page lists conductors,projects and carries the scope as JSON in projectsScope', () => {
+  const scope = makeProjectsScope({ system: 'docker', remoteId: null }, ['/a b', 'C:\\w']);
+  const p = sidebarParams(scope);
+  assert.equal(p.get('lenses'), 'conductors,projects');
+  assert.deepEqual(JSON.parse(new URLSearchParams(p.toString()).get('projectsScope')), { system: 'docker', remoteId: null, paths: ['/a b', 'C:\\w'] });
   assert.equal(p.get('themeToggle'), '0');
   assert.equal(p.has('hostViews'), false);
+});
+
+// B7
+test('encodeProjectsScope is the version-1 projectsScope message; null clears', () => {
+  const scope = makeProjectsScope({ system: 'local', remoteId: null }, ['/w']);
+  assert.deepEqual(encodeProjectsScope(scope), { cc: 1, type: 'projectsScope', scope: { system: 'local', remoteId: null, paths: ['/w'] } });
+  assert.deepEqual(encodeProjectsScope(null), { cc: 1, type: 'projectsScope', scope: null });
+});
+
+// B6
+test('makeProjectsScope always carries remoteId, null included, and copies paths', () => {
+  const paths = ['/a'];
+  const scope = makeProjectsScope({ system: 'local', remoteId: null }, paths);
+  assert.ok(Object.hasOwn(scope, 'remoteId'));
+  assert.equal(scope.remoteId, null);
+  paths.push('/b');
+  assert.deepEqual(scope.paths, ['/a']);
 });
 
 // Invariant: the tab's focus page declares exactly the link kinds the host opens, so cc asks the host first for file links only.
