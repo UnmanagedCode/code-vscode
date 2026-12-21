@@ -362,12 +362,13 @@ test('a link into a project on a remote System reaches the host with its System,
   await toCc(encodeLinkOpenResult(link.reqId, 'declined'));
 });
 
-// The Projects lens, as cc renders it: a lens tab whose text is "Projects", and one row per project.
+// The Projects lens, as cc renders it: a lens tab whose text is "Projects" (Radix tabs activate on mousedown, so a bare click does
+// nothing), and one row per project.
 const PROJECTS_TAB = `(() => {
   const t = [...document.querySelectorAll('[role="tablist"] [role="tab"]')].find((x) => /projects/i.test(x.textContent ?? ''));
   if (!t) return false;
-  t.click();
-  return true;
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) t.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 }));
+  return t.getAttribute('aria-selected') === 'true';
 })()`;
 const rowSelector = (name) => `[data-project-row="${name}"]`;
 const rowPresent = (name) => browser.frameEvaluate(FRAME(), `document.querySelector(${JSON.stringify(rowSelector(name))}) !== null`);
