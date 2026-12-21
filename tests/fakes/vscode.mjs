@@ -39,6 +39,10 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
   const selection = emitter();
   const activeEditor = emitter();
   const colorTheme = emitter();
+  const configChange = emitter();
+  const foldersChange = emitter();
+  // Every commands.executeCommand: [id, ...args].
+  const executed = [];
   const config = { serverUrl };
   const state = { conductors, relay };
   // The file system: uri.toString() → {type, text}; `stat(uri)` (when set) replaces the lookup, e.g. to answer late or fail.
@@ -159,10 +163,30 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
       activeTextEditor: undefined,
       visibleTextEditors: [],
     },
-    commands: { registerCommand: (id, fn) => { commands.set(id, fn); return { dispose() {} }; } },
+    commands: {
+      registerCommand: (id, fn) => { commands.set(id, fn); return { dispose() {} }; },
+      // Records the call and runs a registered command. `<viewId>.focus` of a registered view provider resolves the view, as VS Code does.
+      executeCommand: async (id, ...args) => {
+        executed.push([id, ...args]);
+        if (commands.has(id)) return commands.get(id)(...args);
+        const m = /^(.*)\.focus$/.exec(id);
+        const entry = m && viewProviders.get(m[1]);
+        if (entry && !entry.view) { entry.view = makeWebviewView(); entry.provider.resolveWebviewView(entry.view); }
+        return undefined;
+      },
+    },
     ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
     workspace: {
-      getConfiguration: () => ({ get: (k) => config[k], update: async (k, v, target) => { configUpdates.push([k, v, target]); config[k] = v; } }),
+      getConfiguration: () => ({
+        get: (k) => config[k],
+        update: async (k, v, target) => {
+          configUpdates.push([k, v, target]);
+          config[k] = v;
+          configChange.fire({ affectsConfiguration: (s) => s === 'codeConductor' || s === `codeConductor.${k}` });
+        },
+      }),
+      onDidChangeConfiguration: configChange.on,
+      onDidChangeWorkspaceFolders: foldersChange.on,
       workspaceFolders: undefined,
       fs: {
         stat: async (uri) => {
@@ -185,7 +209,14 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
 
   return {
     vscode, panels, commands, serializers, viewProviders, makeWebviewView, messages, quickPicks, pickScript, statusBars, relayLog, externalCalls, config, state, makePanel,
-    notifications, infoScript, configUpdates,
+    notifications, infoScript, configUpdates, executed,
+    /** how many onDidChangeConfiguration / onDidChangeWorkspaceFolders subscriptions are live */
+    configListeners: () => configChange.size(),
+    folderListeners: () => foldersChange.size(),
+    /** Fires a configuration change affecting `codeConductor.<key>` (and `codeConductor`) only. */
+    fireConfig: (key) => configChange.fire({ affectsConfiguration: (s) => s === 'codeConductor' || s === `codeConductor.${key}` }),
+    /** Replaces the workspace folders and fires onDidChangeWorkspaceFolders. */
+    setFolders: (folders) => { vscode.workspace.workspaceFolders = folders; foldersChange.fire({ added: [], removed: [] }); },
     files, fsScript, shown,
     /** Adds a text file (or, with `type`, another entry) at `uri` (a fakeUri or a local path). */
     addFile: (uri, text = '', type = FileType.File) => files.set((typeof uri === 'string' ? fakeUri({ path: uri }) : uri).toString(), { type, text }),

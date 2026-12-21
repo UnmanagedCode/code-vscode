@@ -5,10 +5,16 @@ import { createFakeVscode, settle } from './fakes/vscode.mjs';
 const require = createRequire(import.meta.url);
 const { createSidebar, VIEW_ID } = require('../extension/src/sidebar.js');
 
-const SIDEBAR_URL = 'http://127.0.0.1:50000/plugins/code-vscode/?view=sidebar&lenses=conductors&themeToggle=0&theme=dark';
+const BASE = 'http://127.0.0.1:50000/plugins/code-vscode/';
+// The page URL of a scope, spelled as endpoints.js does it (the same contract builder).
+const { sidebarParams } = require('../extension/src/ccContract.js');
+const sidebarUrl = (scope) => `${BASE}?${new URLSearchParams({ ...Object.fromEntries(sidebarParams(scope)), theme: 'dark' })}`;
+const SCOPE = { system: 'docker', remoteId: 'cc-box', paths: ['/app'] };
 
-function setup({ endpointsFail = false } = {}) {
+function setup({ endpointsFail = false, scope: initial = null, gate = null } = {}) {
   const fake = createFakeVscode();
+  // The window scope: `set(next)` changes it and notifies, as windowScope.js does on a change.
+  const scope = { value: initial, fns: [], current: () => scope.value, onDidChange: (fn) => { scope.fns.push(fn); return { dispose() { scope.fns = scope.fns.filter((f) => f !== fn); } }; }, set(next) { scope.value = next; scope.fns.forEach((fn) => fn(next)); } };
   const opened = [];
   let lookups = 0;
   const sidebar = createSidebar({
@@ -16,14 +22,16 @@ function setup({ endpointsFail = false } = {}) {
     getTheme: () => 'dark',
     endpoints: async () => {
       lookups += 1;
+      if (gate) await gate();
       if (endpointsFail) throw new Error('bad url');
-      return { serverUrl: 'http://127.0.0.1:8787', ccOrigin: 'http://127.0.0.1:50000', relayUrl: 'http://127.0.0.1:50000/plugins/code-vscode/relay', sidebarUrl: SIDEBAR_URL };
+      return { serverUrl: 'http://127.0.0.1:8787', ccOrigin: 'http://127.0.0.1:50000', relayUrl: 'http://127.0.0.1:50000/plugins/code-vscode/relay', sidebarUrl };
     },
     onOpenSession: (r) => opened.push(r),
+    scope,
     relayTimeoutMs: 50,
   });
   const resolve = (opts) => { const view = fake.makeWebviewView(opts); sidebar.provider.resolveWebviewView(view); return view; };
-  return { fake, sidebar, opened, resolve, lookups: () => lookups };
+  return { fake, sidebar, opened, resolve, scope, lookups: () => lookups };
 }
 const shown = (extra = {}) => ({ cc: 1, type: 'openSession', sessionId: 's1', rootSessionId: 's1', ...extra });
 
@@ -158,4 +166,168 @@ test('disposing a view releases its theme subscription: after dispose and re-res
   assert.equal(t.fake.colorThemeListeners(), before);
   second.dispose();
   assert.equal(t.fake.colorThemeListeners(), before);
+});
+
+const projectsScopeMsgs = (view) => view.webview.toCc().filter((m) => m.type === 'projectsScope');
+const htmlSrc = (view) => /id="cc" data-src="([^"]*)"/.exec(view.webview.html)?.[1].replaceAll('&amp;', '&');
+
+// B6
+test('an unmapped window loads the Conductors lens only; a mapped one loads both lenses with the scope in the URL', async () => {
+  const unmapped = setup();
+  const a = unmapped.resolve();
+  await settle();
+  assert.equal(htmlSrc(a), sidebarUrl(null));
+  assert.equal(new URL(htmlSrc(a)).searchParams.get('lenses'), 'conductors');
+
+  const mapped = setup({ scope: SCOPE });
+  const b = mapped.resolve();
+  await settle();
+  assert.equal(htmlSrc(b), sidebarUrl(SCOPE));
+  const u = new URL(htmlSrc(b));
+  assert.equal(u.searchParams.get('lenses'), 'conductors,projects');
+  assert.deepEqual(JSON.parse(u.searchParams.get('projectsScope')), SCOPE);
+});
+
+// B7
+test('every cc load of a page with the Projects lens is answered with activeSession, then projectsScope for the current scope', async () => {
+  const t = setup({ scope: SCOPE });
+  const view = t.resolve();
+  await settle();
+  view.webview.ccLoad();
+  assert.deepEqual(view.webview.toCc(), [{ cc: 1, type: 'activeSession', sessionId: null }, { cc: 1, type: 'projectsScope', scope: SCOPE }]);
+  // A self-reload keeps only the URL's scope; the current one is sent again.
+  t.scope.value = { ...SCOPE, paths: ['/app', '/b'] };
+  view.webview.ccLoad();
+  assert.deepEqual(projectsScopeMsgs(view).at(-1).scope.paths, ['/app', '/b']);
+  assert.equal(projectsScopeMsgs(view).length, 2);
+});
+
+// B7
+test('a page loaded without the Projects lens is never sent a projectsScope', async () => {
+  const t = setup();
+  const view = t.resolve();
+  await settle();
+  view.webview.ccLoad();
+  assert.deepEqual(projectsScopeMsgs(view), []);
+});
+
+// B7
+test('a scope change that keeps the lens set is posted in place as projectsScope, with no reload', async () => {
+  const t = setup({ scope: SCOPE });
+  const view = t.resolve();
+  await settle();
+  view.webview.ccLoad();
+  const html = view.webview.html;
+  const lookups = t.lookups();
+  const next = { ...SCOPE, paths: ['/app', '/b'] };
+  t.scope.set(next);
+  await settle();
+  assert.deepEqual(projectsScopeMsgs(view).at(-1), { cc: 1, type: 'projectsScope', scope: next });
+  assert.equal(view.webview.html, html);
+  assert.equal(t.lookups(), lookups);
+});
+
+// B6, B7
+test('mapping or unmapping the window re-renders the page with the new URL', async () => {
+  const t = setup();
+  const view = t.resolve();
+  await settle();
+  view.webview.ccLoad();
+  t.scope.set(SCOPE);
+  await settle();
+  assert.equal(htmlSrc(view), sidebarUrl(SCOPE));
+  assert.equal(projectsScopeMsgs(view).length, 0);
+  view.webview.ccLoad();
+  assert.deepEqual(projectsScopeMsgs(view).map((m) => m.scope), [SCOPE]);
+  t.scope.set(null);
+  await settle();
+  assert.equal(htmlSrc(view), sidebarUrl(null));
+  view.webview.ccLoad();
+  assert.equal(projectsScopeMsgs(view).length, 1);
+});
+
+// B7
+test('a scope change before the first load posts nothing; the load sends the current scope', async () => {
+  const t = setup({ scope: SCOPE });
+  const view = t.resolve();
+  await settle();
+  t.scope.set({ ...SCOPE, paths: ['/other'] });
+  await settle();
+  assert.deepEqual(view.webview.toCc(), []);
+  view.webview.ccLoad();
+  assert.deepEqual(projectsScopeMsgs(view).map((m) => m.scope.paths), [['/other']]);
+});
+
+// B3
+test('request reveals an unresolved side bar, waits for its relay and forwards the request', async () => {
+  const t = setup();
+  t.fake.state.relay = (m) => (m.op === 'listSystems' ? { ok: true, value: [{ id: 'local' }] } : null);
+  t.fake.vscode.window.registerWebviewViewProvider(VIEW_ID, t.sidebar.provider);
+  const answer = await t.sidebar.request({ op: 'listSystems' });
+  assert.deepEqual(t.fake.executed, [[`${VIEW_ID}.focus`]]);
+  assert.equal(answer.ok, true);
+  assert.deepEqual(answer.value, [{ id: 'local' }]);
+  assert.equal(t.fake.requests('listSystems').length, 1);
+  // Resolved now: no further reveal.
+  await t.sidebar.request({ op: 'listSystems' });
+  assert.equal(t.fake.executed.length, 1);
+});
+
+// B3
+test('request answers RELAY_TIMEOUT when the relay never becomes ready, and REQUEST_FAILED when the view never appears', async () => {
+  const t = setup();
+  mock.timers.enable({ apis: ['setTimeout'] });
+  let pending;
+  try {
+    t.resolve({ auto: false });
+    await settle();
+    mock.timers.tick(50);
+    await settle();
+    pending = t.sidebar.request({ op: 'listSystems' });
+    await settle();
+    mock.timers.tick(50);
+  } finally { mock.timers.reset(); }
+  const answer = await pending;
+  assert.equal(answer.ok, false);
+  assert.equal(answer.code, 'RELAY_TIMEOUT');
+
+  const none = setup();
+  mock.timers.enable({ apis: ['setTimeout'] });
+  let noView;
+  try {
+    noView = none.sidebar.request({ op: 'listSystems' });
+    await settle();
+    mock.timers.tick(50);
+  } finally { mock.timers.reset(); }
+  assert.equal((await noView).code, 'REQUEST_FAILED');
+});
+
+// B6, B7
+test('a connect superseded by a lens-set flip never loads: only the newer URL is rendered', async () => {
+  const releases = [];
+  const t = setup({ gate: () => new Promise((resolve) => releases.push(resolve)) });
+  const view = t.fake.makeWebviewView();
+  const renders = [];
+  const d = Object.getOwnPropertyDescriptor(view.webview, 'html');
+  Object.defineProperty(view.webview, 'html', { get: d.get, set: (v) => { if (v.includes('id="cc"')) renders.push(v); d.set(v); } });
+  t.sidebar.provider.resolveWebviewView(view);
+  await settle();
+  assert.equal(releases.length, 1);
+  t.scope.set(SCOPE); // the lens set flips while the first lookup is still pending
+  await settle();
+  assert.equal(releases.length, 2);
+  releases[1]();
+  await settle();
+  releases[0](); // the first lookup answers late
+  await settle();
+  assert.equal(renders.length, 1);
+  assert.equal(htmlSrc(view), sidebarUrl(SCOPE));
+});
+
+// B7
+test('disposing the side bar releases its scope subscription', async () => {
+  const t = setup({ scope: SCOPE });
+  assert.equal(t.scope.fns.length, 1);
+  t.sidebar.dispose();
+  assert.equal(t.scope.fns.length, 0);
 });

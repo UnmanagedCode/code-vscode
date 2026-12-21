@@ -50,9 +50,12 @@ Request `{reqId, op, ...args}`; response `{type: 'result', reqId, ok: true, valu
 | `health` | `GET api/health` | `{uiMode, focusSessionId}` |
 | `setChip {sid, title, data}` | `PUT api/sessions/<sid>/chip` | none |
 | `clearChip {sid}` | `DELETE api/sessions/<sid>/chip` without `rev` | none |
+| `listSystems` | `GET api/settings/systems` | cc's `systems` array: `[{id, label, …, projects: [{name, remoteId}]}]` (`HOST_ERROR` if the answer has no array) |
+| `listRemotes {system}` | `GET api/systems/<system>/remotes` (id URL-encoded; a missing, empty or non-string `system` is `INVALID_ARGUMENT` with no cc call) | cc's body unchanged: `{system, label, state: 'listed', remoteIds}`, or `state: 'not-enumerable' \| 'failed'` with a `reason` |
 
 - View-only gate: chip ops answer `VIEW_ONLY` without writing when `uiMode === 'view'`, or `'interact'` and `focusSessionId !== sid` (cc's `sessionViewOnly`, `shared/viewOnly.ts`). The gate's only health read is the one at load, so a gated op makes at most one cc call (none when the gate refuses it) and its worst case, the relay's 10 s timeout, stays below the extension's 12 s request timeout. The `health` op itself does a fresh `GET api/health` each time.
-- Codes: cc's pass through (`SESSION_NOT_LIVE`, `INVALID_ARGUMENT`); the relay adds `VIEW_ONLY`, `REQUEST_FAILED` (network error or 10 s timeout) and `HOST_ERROR` (non-2xx with no `code`, or a conductor started without a session id).
+- `listSystems` and `listRemotes` serve the map command's picker (`systemPicker.js`); each makes exactly one cc call (`remotes` asks the provider afresh), so it stays inside the relay's 10 s timeout. A plugin without them never answers, and the extension's request times out (`REQUEST_FAILED`, 12 s).
+- Codes: cc's pass through (`SESSION_NOT_LIVE`, `INVALID_ARGUMENT`, and `SYSTEMS_UNAVAILABLE` (501) from `listSystems`); the relay adds `VIEW_ONLY`, `REQUEST_FAILED` (network error or 10 s timeout) and `HOST_ERROR` (non-2xx with no `code`, or a conductor started without a session id).
 - A file chip (empty selection in a file) is ordinary `setChip` data (path and language only); there is no separate op.
 - In a local window the chip's `path:` field is the path mapped to cc's side by `codeConductor.pathMappings` (`pathMap.toCc`); a file chip's dedupe key is that same path.
 - Chip limits (title 200 characters, data 256 KiB) are cc's `CHIP_TITLE_MAX` / `CHIP_DATA_MAX` in `src/contextChip.ts`, duplicated in `extension/src/chipShape.js`.
@@ -88,12 +91,13 @@ cc's host-embedding contract, version 1, as the host sees it (cc's `docs/embeddi
 
 | Page | URL parameters (beside `theme`) | Receiver accepts | Receiver sends | Receiver |
 |---|---|---|---|---|
-| side bar (`endpoints().sidebarUrl`) | `sidebarParams()` | `openSession` | `activeSession` | `extension/src/sidebar.js` |
+| side bar (`endpoints().sidebarUrl(scope)`) | `sidebarParams(scope)`: `lenses=conductors` and no `projectsScope` when `scope` is `null`; else `lenses=conductors,projects` and `projectsScope=<JSON {system, remoteId, paths}>` | `openSession` | `activeSession`, `projectsScope` (`{scope}`: an object, or `null` for none) | `extension/src/sidebar.js` |
 | tab's cc document (`documentUrl`) | `focus=<sid>` plus `focusParams()` (`hostOpens=file`) | `sessionShown`, `linkOpen` | `showSession`, `linkOpenResult` | `extension/src/tabs.js` / `tab.js`; `openLink.js` for links |
 
 - `decode(data, accepted)` accepts only a version-1 object of a type in the receiver's own set, with both session ids matching the id pattern; every other type (`openView` included) is ignored. Unknown fields are ignored.
-- The side bar URL is the plugin URL plus `sidebarParams()` and `theme=<t>`; the plugin serves cc's document for any query, so the tab and the side bar share one plugin route and the theme shim.
-- The tab sends `showSession` and the side bar `activeSession` again after **every** cc frame load (`ccLoad`): the tab with the session it last reported or was asked for meanwhile, the side bar with the current active session (`null` included). `showSession` for an unknown session gets no answer, so nothing waits on one.
+- The side bar URL is the plugin URL plus `sidebarParams(scope)` and `theme=<t>`; the plugin serves cc's document for any query, so the tab and the side bar share one plugin route and the theme shim.
+- The tab sends `showSession` and the side bar `activeSession` again after **every** cc frame load (`ccLoad`): the tab with the session it last reported or was asked for meanwhile, the side bar with the current active session (`null` included) and, when the page was loaded with a scope, `projectsScope` for the current scope (cc's self-reload keeps only the URL's, possibly stale, scope). `showSession` for an unknown session gets no answer, so nothing waits on one.
+- Scope building: `makeProjectsScope({system, remoteId}, paths)` always carries `remoteId` (`null` included); `scopePath` upper-cases a drive letter (cc compares segments case-sensitively); no path is empty (cc ignores a URL scope that contains one). A scope change that keeps the lens set is posted in place with `encodeProjectsScope(scope)`; one that adds or removes the Projects lens re-renders the page with the new URL.
 - A report names `sessionId` and `rootSessionId`: the topmost non-conducted ancestor; the session is top-level exactly when they are equal.
 
 ### Link opening (tab only)
@@ -109,7 +113,7 @@ The tab's URL declares `hostOpens=file` (`HOST_OPENS`), so cc posts `linkOpen` t
 | Case | Answer | Opens |
 |---|---|---|
 | remote target, the window has no `vscode-remote` workspace folder (a local window; the workspace side, whose folders are `file:`; the UI side with no remote folder) | `declined`, without a stat | nothing; no offer |
-| remote target, no `codeConductor.remoteSystems` entry equal on `system`, `remoteId` (`null` included) and `remoteAuthority` = the first `vscode-remote` folder's `uri.authority` (`remoteSystems.isMapped`) | `declined`, without a stat | nothing; offers once per System per activation to map this window (an information message with the action "Map this window to `<system>/<remoteId>`", not awaited: the answer is never delayed) |
+| remote target, the entry of the first `vscode-remote` folder's `uri.authority` in `codeConductor.systems` is missing or not equal on `system` and `remoteId` (`null` included) (`systems.isMapped`) | `declined`, without a stat | nothing; offers once per System per activation to map this window (an information message with the action "Map this window to `<system>/<remoteId>`", not awaited: the answer is never delayed) |
 | remote target mapped to this window | the UNC row and the `vscode-remote` rows below, on the unrewritten `absPath` | |
 | `absPath` starts with two slashes or backslashes, in any mix (a UNC path: `\\host\share`, `//host/share`, `\\?\…`), in any window | `declined`, without a URI or stat (no SMB connection) | nothing |
 | the window has a `vscode-remote` workspace folder (UI side of a Remote window) and `absPath` starts with `/` | stat `absPath` on that folder's authority (`folder.uri.with({path})`) | |
@@ -129,6 +133,6 @@ The tab's URL declares `hostOpens=file` (`HOST_OPENS`), so cc posts `linkOpen` t
 
 ## cc routes relied on
 
-`GET /api/instances` (fields `id`, `sessionId`, `project`, `conducted`, `status`, `displayLabel`), `POST /api/instances`, `GET /api/health` (`uiMode`, `focus.sessionId`), `PUT`/`DELETE /api/sessions/:sid/chip`, and the plugin proxy. The gated smoke test (`tests/real-cc.smoke.test.mjs`) catches drift.
+`GET /api/instances` (fields `id`, `sessionId`, `project`, `conducted`, `status`, `displayLabel`), `POST /api/instances`, `GET /api/health` (`uiMode`, `focus.sessionId`), `PUT`/`DELETE /api/sessions/:sid/chip`, `GET /api/settings/systems` (the registered Systems, each with the `projects` naming it; 501 `SYSTEMS_UNAVAILABLE` without the Systems feature), `GET /api/systems/:id/remotes` (one System's target enumeration, always 200 with a `state`), and the plugin proxy. The gated smoke test (`tests/real-cc.smoke.test.mjs`) catches drift.
 
 Theme: cc's `web/src/app/theme.ts` (reads `prefers-color-scheme: dark` through `matchMedia`, listens to its `change`, reads the choice from `localStorage['code-conductor:theme']`), and the sidebar theme toggle (`button[aria-label="Dark theme"|"Light theme"]`, probed by the smoke test). `tests/real-cc-theme.smoke.test.mjs` catches drift in these; the `web/index.html` pre-paint script is not pinned (the shim paints first).

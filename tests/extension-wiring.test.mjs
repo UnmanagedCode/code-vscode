@@ -291,7 +291,7 @@ test('a remote-System linkOpen is declined with an offer; the offer maps the win
   assert.equal(t.fake.notifications.length, 1);
   accept();
   await settle();
-  assert.deepEqual(t.fake.configUpdates.map(([k, v, target]) => [k, v, target]), [['remoteSystems', [{ system: 'docker', remoteId: 'cc-box', remoteAuthority: 'attached-container+6363' }], t.fake.vscode.ConfigurationTarget.Global]]);
+  assert.deepEqual(t.fake.configUpdates.map(([k, v, target]) => [k, v, target]), [['systems', [{ system: 'docker', remoteId: 'cc-box', remoteAuthority: 'attached-container+6363' }], t.fake.vscode.ConfigurationTarget.Global]]);
 
   panel.webview.ccMessage(link('link-2'));
   await settle();
@@ -299,18 +299,70 @@ test('a remote-System linkOpen is declined with an offer; the offer maps the win
   assert.deepEqual(t.fake.shown.map((s) => [s.uri, s.options.selection.start.line]), [['vscode-remote://attached-container+6363/.worktrees/test/review-demo/README.md', 2]]);
 });
 
-// Invariant: the palette command is wired to the same mapping: in a mapped-to-nothing window it lists the Systems seen in links.
-test('cc: Map This Window to a cc System picks from the Systems seen and records this window', async () => {
+// B3, B4: the palette command asks cc for its Systems through the side bar's relay (revealing the view) and adds the Systems seen.
+test('cc: Map This Window to a cc System picks from cc\'s Systems and the Systems seen and records this window', async () => {
   const t = boot();
+  t.fake.state.relay = (m) => {
+    if (m.op === 'listSystems') return { ok: true, value: [{ id: 'local', label: 'This machine', projects: [] }, { id: 'ssh', projects: [] }] };
+    if (m.op === 'listRemotes') return { ok: true, value: { system: m.system, state: 'listed', remoteIds: ['h'] } };
+    return null;
+  };
   const folder = fakeUri({ scheme: 'vscode-remote', authority: 'ssh-remote+h', path: '/w' });
   t.fake.vscode.workspace.workspaceFolders = [{ uri: folder }];
   t.fake.vscode.env.remoteName = 'ssh-remote';
   t.fake.pickScript.push(t.pickSid('s1'));
   await t.open();
-  t.fake.panels[0].webview.ccMessage({ cc: 1, type: 'linkOpen', reqId: 'l1', verb: 'open', kind: 'file', label: 'a', target: { system: 'ssh', remoteId: null, absPath: '/w/a.ts', line: null, endLine: null, col: null, endCol: null } });
+  t.fake.panels[0].webview.ccMessage({ cc: 1, type: 'linkOpen', reqId: 'l1', verb: 'open', kind: 'file', label: 'a', target: { system: 'podman', remoteId: null, absPath: '/w/a.ts', line: null, endLine: null, col: null, endCol: null } });
   await settle();
-  t.fake.pickScript.push((items) => items[0]);
+  t.fake.pickScript.push((items) => items.find((i) => i.label === 'podman/(default)'));
+  const mapping = t.fake.commands.get('codeConductor.mapWindowToSystem')();
+  for (let i = 0; i < 20 && !t.fake.quickPicks.length; i += 1) await settle();
+  await mapping;
+  assert.deepEqual(t.fake.executed, [['codeConductor.sidebar.focus']]);
+  assert.deepEqual(t.fake.quickPicks.at(-1).items.map((i) => i.label), ['local/(default)', 'ssh/(default)', 'ssh/h', 'podman/(default)']);
+  assert.deepEqual(t.fake.config.systems, [{ system: 'podman', remoteId: null, remoteAuthority: 'ssh-remote+h' }]);
+});
+
+const sidebarSrc = (view) => new URL(/id="cc" data-src="([^"]*)"/.exec(view.webview.html)[1].replaceAll('&amp;', '&'));
+const settleLong = async () => { for (let i = 0; i < 20; i += 1) await settle(); };
+
+// B3, B6, B7: through the real activate(): mapping a local window re-renders the side bar with the Projects lens scoped to its folders.
+test('mapping a local window through the palette re-renders the side bar with both lenses and its folders as the scope; adding a folder is sent in place as projectsScope', async () => {
+  const t = boot();
+  t.fake.vscode.workspace.workspaceFolders = [{ uri: fakeUri({ path: '/w/a' }) }];
+  const view = t.fake.makeWebviewView();
+  t.fake.viewProviders.get('codeConductor.sidebar').provider.resolveWebviewView(view);
+  await settleLong();
+  assert.equal(sidebarSrc(view).searchParams.get('lenses'), 'conductors');
+  view.webview.ccLoad();
+
+  t.fake.pickScript.push((items) => items.find((i) => i.label === 'local/(default)'));
   await t.fake.commands.get('codeConductor.mapWindowToSystem')();
-  assert.deepEqual(t.fake.quickPicks.at(-1).items.map((i) => i.label), ['ssh/(default)']);
-  assert.deepEqual(t.fake.config.remoteSystems, [{ system: 'ssh', remoteId: null, remoteAuthority: 'ssh-remote+h' }]);
+  await settleLong();
+  assert.deepEqual(t.fake.config.systems, [{ system: 'local', remoteId: null, remoteAuthority: null }]);
+  const url = sidebarSrc(view);
+  assert.equal(url.searchParams.get('lenses'), 'conductors,projects');
+  assert.deepEqual(JSON.parse(url.searchParams.get('projectsScope')), { system: 'local', remoteId: null, paths: ['/w/a'] });
+  view.webview.ccLoad();
+  assert.deepEqual(view.webview.toCc().filter((m) => m.type === 'projectsScope').at(-1).scope.paths, ['/w/a']);
+
+  const html = view.webview.html;
+  t.fake.setFolders([{ uri: fakeUri({ path: '/w/a' }) }, { uri: fakeUri({ path: '/w/b' }) }]);
+  await settleLong();
+  assert.deepEqual(view.webview.toCc().filter((m) => m.type === 'projectsScope').at(-1), { cc: 1, type: 'projectsScope', scope: { system: 'local', remoteId: null, paths: ['/w/a', '/w/b'] } });
+  assert.equal(view.webview.html, html);
+});
+
+// B5, B6: the workspace side cannot tell its window, so nothing maps it and the Projects lens is not shown.
+test('in a Remote window on the workspace side the side bar keeps the Conductors lens only, whatever is mapped', async () => {
+  const t = boot({ extensionKind: 2 });
+  t.fake.vscode.env.remoteName = 'ssh-remote';
+  t.fake.vscode.workspace.workspaceFolders = [{ uri: fakeUri({ path: '/w' }) }];
+  t.fake.config.systems = [{ system: 'local', remoteId: null, remoteAuthority: null }, { system: 'ssh', remoteId: null, remoteAuthority: 'ssh-remote+h' }];
+  const view = t.fake.makeWebviewView();
+  t.fake.viewProviders.get('codeConductor.sidebar').provider.resolveWebviewView(view);
+  await settleLong();
+  const url = sidebarSrc(view);
+  assert.equal(url.searchParams.get('lenses'), 'conductors');
+  assert.equal(url.searchParams.has('projectsScope'), false);
 });

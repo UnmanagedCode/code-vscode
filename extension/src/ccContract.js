@@ -9,22 +9,40 @@ const TYPES = {
   showSession: 'showSession',
   linkOpen: 'linkOpen',
   linkOpenResult: 'linkOpenResult',
+  projectsScope: 'projectsScope',
 };
 const SESSION_ID = /^[A-Za-z0-9_-]+$/;
 // The reqId rule of linkOpen / linkOpenResult.
 const LINK_REQ_ID = /^[A-Za-z0-9_-]+$/;
 // The answers to a linkOpen.
 const LINK_RESULTS = { handled: 'handled', declined: 'declined' };
-// The lenses the side bar page shows; hostViews is never sent (cc's default: off).
-const SIDEBAR_LENSES = ['conductors'];
+// The lens tokens of the side bar page's `lenses` parameter; hostViews is never sent (cc's default: off).
+const LENSES = { conductors: 'conductors', projects: 'projects' };
+// The URL parameter carrying the Projects lens's host scope (JSON of `makeProjectsScope`).
+const PROJECTS_SCOPE_PARAM = 'projectsScope';
 // The `#open/<kind>/` link kinds a tab's focus page hands to the host (`hostOpens`); the side bar page shows no links, so declares none.
 const HOST_OPENS = ['file'];
 // The `system` of a target on cc's own machine (cc's LOCAL_SYSTEM_ID); any other System is remote.
 const LOCAL_SYSTEM = 'local';
 
-/** Query parameters that make cc's page the side bar: no theme toggle (the host owns the theme), only `SIDEBAR_LENSES`. */
-function sidebarParams() {
-  return new URLSearchParams({ view: 'sidebar', lenses: SIDEBAR_LENSES.join(','), themeToggle: '0' });
+/** The lenses the side bar page shows: Conductors, plus Projects when the window has a scope (non-null). */
+function sidebarLenses(scope) {
+  return scope === null ? [LENSES.conductors] : [LENSES.conductors, LENSES.projects];
+}
+
+/** The Projects lens's host scope: one System target (`remoteId` always present, null for the default) and the paths it is limited to. */
+function makeProjectsScope({ system, remoteId }, paths) {
+  return { system, remoteId, paths: [...paths] };
+}
+
+/**
+ * Query parameters that make cc's page the side bar: no theme toggle (the host owns the theme), the lenses of `sidebarLenses(scope)`
+ * and, for a non-null `scope`, the scope as JSON. `scope` is null or a `makeProjectsScope` value.
+ */
+function sidebarParams(scope = null) {
+  const params = { view: 'sidebar', lenses: sidebarLenses(scope).join(',') };
+  if (scope !== null) params[PROJECTS_SCOPE_PARAM] = JSON.stringify(scope);
+  return new URLSearchParams({ ...params, themeToggle: '0' });
 }
 
 /** Query parameters of a tab's focus page beside `focus`: the link kinds the host opens itself (`HOST_OPENS`). */
@@ -82,12 +100,17 @@ function encodeLinkOpenResult(reqId, result) {
   return encode(TYPES.linkOpenResult, { reqId, result });
 }
 
+/** The host → cc message that re-scopes the Projects lens in place: `scope` is a `makeProjectsScope` value, or null for no scope. */
+function encodeProjectsScope(scope) {
+  return encode(TYPES.projectsScope, { scope });
+}
+
 /** Whether the session is a top-level one: its root (topmost non-conducted ancestor) is itself. */
 function isTopLevel({ sessionId, rootSessionId }) {
   return sessionId === rootSessionId;
 }
 
 module.exports = {
-  ENVELOPE_VERSION, TYPES, SESSION_ID, LINK_RESULTS, SIDEBAR_LENSES, HOST_OPENS, LOCAL_SYSTEM,
-  sidebarParams, focusParams, encode, decode, decodeLinkOpen, encodeLinkOpenResult, isRemoteTarget, isTopLevel,
+  ENVELOPE_VERSION, TYPES, SESSION_ID, LINK_RESULTS, LENSES, PROJECTS_SCOPE_PARAM, HOST_OPENS, LOCAL_SYSTEM,
+  sidebarLenses, makeProjectsScope, sidebarParams, encodeProjectsScope, focusParams, encode, decode, decodeLinkOpen, encodeLinkOpenResult, isRemoteTarget, isTopLevel,
 };

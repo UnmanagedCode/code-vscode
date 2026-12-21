@@ -24,7 +24,8 @@ const require = createRequire(import.meta.url);
 const { createProxy } = require('../extension/src/proxy.js');
 const { renderHtml } = require('../extension/src/webviewChannel.js');
 const { endpoints } = require('../extension/src/endpoints.js');
-const { encode, decode, decodeLinkOpen, encodeLinkOpenResult, LOCAL_SYSTEM } = require('../extension/src/ccContract.js');
+const { loadSystemChoices } = require('../extension/src/systemPicker.js');
+const { encode, decode, decodeLinkOpen, encodeLinkOpenResult, encodeProjectsScope, makeProjectsScope, LOCAL_SYSTEM } = require('../extension/src/ccContract.js');
 
 const skip = process.env.RUN_REAL_CC === '1' ? false : 'set RUN_REAL_CC=1, CC_URL and CHROME_BIN to run against a scratch cc';
 const cc = (process.env.CC_URL ?? '').replace(/\/+$/, '');
@@ -59,6 +60,8 @@ let linkDir;
 let linkFile;
 // A project on a remote System of the scratch cc (the reference provider with one target), and its file's in-remote path.
 let remoteSys;
+// A local project of the scratch cc and its path on cc's machine.
+let localProject;
 // The paths of every request through the proxy, in order (the CDP Fetch log).
 const fetched = [];
 // The per-render secret the extension would put in the page; the test posts commands to webview.js with it.
@@ -100,13 +103,14 @@ before(async () => {
   linkFile = join(linkDir, 'a.ts');
   await writeFile(linkFile, 'one\ntwo\nthree\n');
   remoteSys = await remoteSystemProject();
+  localProject = await localProjectOf();
   hostServer = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     const send = (type, body) => { res.setHeader('content-type', type); res.end(body); };
     if (url.pathname === '/host') {
       // The document the extension renders, with the stub script ahead of webview.js. `hash` is appended to the cc document URL;
       // `undeclared` drops its hostOpens, as a host that opens no links would.
-      let documentUrl = url.searchParams.get('kind') === 'sidebar' ? urls.sidebarUrl : urls.documentUrl(url.searchParams.get('sid'));
+      let documentUrl = url.searchParams.get('kind') === 'sidebar' ? urls.sidebarUrl(url.searchParams.has('scope') ? JSON.parse(url.searchParams.get('scope')) : null) : urls.documentUrl(url.searchParams.get('sid'));
       if (url.searchParams.has('undeclared')) { const u = new URL(documentUrl); u.searchParams.delete('hostOpens'); documentUrl = String(u); }
       documentUrl += url.searchParams.get('hash') ?? '';
       const doc = renderHtml({
@@ -151,6 +155,7 @@ after(async () => {
   await new Promise((r) => (hostServer ? hostServer.close(r) : r()));
   await proxy?.close();
   if (linkDir) await rm(linkDir, { recursive: true, force: true });
+  if (localProject) await ccApi('DELETE', `/api/projects/${localProject.name}`, {}).catch(() => {});
   if (remoteSys) {
     await ccApi('DELETE', `/api/projects/${remoteSys.project}`, {});
     await ccApi('DELETE', `/api/settings/systems/${remoteSys.system}`);
@@ -181,6 +186,15 @@ async function remoteSystemProject() {
   await ccApi('POST', '/api/projects', { name: project, system, remoteId, systemPath });
   await writeFile(join(systemPath, 'a.ts'), 'one\ntwo\nthree\n');
   return { root, system, remoteId, project, absPath: posix.join(systemPath, 'a.ts') };
+}
+
+/** Creates a local project on the scratch cc (`smoke-local-*`); its path is the one cc reports. */
+async function localProjectOf() {
+  const name = `smoke-local-${process.pid}-${Date.now().toString(36)}`;
+  const made = await ccApi('POST', '/api/projects', { name });
+  const path = made?.path ?? (await ccApi('GET', '/api/projects')).find?.((p) => p.name === name)?.path;
+  if (!path) throw new Error(`cc did not report a path for the local project ${name}`);
+  return { name, path };
 }
 
 const posted = () => browser.evaluate('window.__posted');
@@ -346,4 +360,57 @@ test('a link into a project on a remote System reaches the host with its System,
   assert.deepEqual({ system: link.target.system, remoteId: link.target.remoteId, absPath: link.target.absPath, line: link.target.line },
     { system: remoteSys.system, remoteId: remoteSys.remoteId, absPath: remoteSys.absPath, line: 2 });
   await toCc(encodeLinkOpenResult(link.reqId, 'declined'));
+});
+
+// The Projects lens, as cc renders it: a lens tab whose text is "Projects" (Radix tabs activate on mousedown, so a bare click does
+// nothing), and one row per project.
+const PROJECTS_TAB = `(() => {
+  const t = [...document.querySelectorAll('[role="tablist"] [role="tab"]')].find((x) => /projects/i.test(x.textContent ?? ''));
+  if (!t) return false;
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) t.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 }));
+  return t.getAttribute('aria-selected') === 'true';
+})()`;
+const rowSelector = (name) => `[data-project-row="${name}"]`;
+const rowPresent = (name) => browser.frameEvaluate(FRAME(), `document.querySelector(${JSON.stringify(rowSelector(name))}) !== null`);
+const remoteScope = () => makeProjectsScope({ system: remoteSys.system, remoteId: remoteSys.remoteId }, [posix.dirname(remoteSys.absPath)]);
+
+// B3: the picker's data comes from cc through the real relay: its Systems, and a remote System's listed targets.
+test('the relay lists cc\'s Systems and a remote System\'s listed targets', { skip }, async () => {
+  const systems = await relayCall('listSystems');
+  assert.equal(systems.ok, true, JSON.stringify(systems));
+  const ids = systems.value.map((r) => r.id);
+  assert.ok(ids.includes(LOCAL_SYSTEM) && ids.includes(remoteSys.system), JSON.stringify(ids));
+  const remotes = await relayCall('listRemotes', { system: remoteSys.system });
+  assert.equal(remotes.ok, true, JSON.stringify(remotes));
+  assert.equal(remotes.value.state, 'listed');
+  assert.deepEqual(remotes.value.remoteIds, [remoteSys.remoteId]);
+  const local = await relayCall('listRemotes', { system: LOCAL_SYSTEM });
+  assert.equal(local.value.state, 'not-enumerable');
+  const { choices, problem } = await loadSystemChoices(async (msg) => { const { op, ...args } = msg; return relayCall(op, args); });
+  assert.equal(problem, null);
+  assert.ok(choices.some((c) => c.system === remoteSys.system && c.remoteId === remoteSys.remoteId));
+  assert.ok(choices.some((c) => c.system === LOCAL_SYSTEM && c.remoteId === null));
+});
+
+// B6: a page loaded with a projectsScope shows the lenses and lists only the scoped System's projects inside its paths.
+test('a side bar page loaded with a projectsScope shows both lenses and lists only the scoped System\'s projects inside its paths', { skip }, async () => {
+  await open(`kind=sidebar&scope=${encodeURIComponent(JSON.stringify(remoteScope()))}`);
+  await browser.frameWaitFor(FRAME(), `document.getElementById('root')?.childElementCount > 0`, ANSWER_MS);
+  await browser.frameWaitFor(FRAME(), PROJECTS_TAB, ANSWER_MS).catch(() => { throw new Error('the Projects lens tab is missing from the scoped side bar page'); });
+  await browser.frameWaitFor(FRAME(), `document.querySelector(${JSON.stringify(rowSelector(remoteSys.project))}) !== null`, ANSWER_MS);
+  assert.equal(await rowPresent(localProject.name), false, 'a project outside the scope is listed');
+});
+
+// B7: the host re-scopes the lens in place; null removes the scope.
+test('a projectsScope message re-scopes the Projects lens in place, and null lists every project', { skip }, async () => {
+  await open(`kind=sidebar&scope=${encodeURIComponent(JSON.stringify(remoteScope()))}`);
+  await browser.frameWaitFor(FRAME(), PROJECTS_TAB, ANSWER_MS);
+  await browser.frameWaitFor(FRAME(), `document.querySelector(${JSON.stringify(rowSelector(remoteSys.project))}) !== null`, ANSWER_MS);
+  await clearPosted();
+  await toCc(encodeProjectsScope(makeProjectsScope({ system: LOCAL_SYSTEM, remoteId: null }, [localProject.path])));
+  await browser.frameWaitFor(FRAME(), `document.querySelector(${JSON.stringify(rowSelector(localProject.name))}) !== null`, ANSWER_MS);
+  await browser.frameWaitFor(FRAME(), `document.querySelector(${JSON.stringify(rowSelector(remoteSys.project))}) === null`, ANSWER_MS);
+  await toCc(encodeProjectsScope(null));
+  await browser.frameWaitFor(FRAME(), `document.querySelector(${JSON.stringify(rowSelector(localProject.name))}) !== null && document.querySelector(${JSON.stringify(rowSelector(remoteSys.project))}) !== null`, ANSWER_MS);
+  assert.equal((await posted()).filter((m) => m.type === 'ccLoad').length, 0, 'the page reloaded');
 });

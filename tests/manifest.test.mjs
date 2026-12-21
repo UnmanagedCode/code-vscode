@@ -93,12 +93,30 @@ test('codeConductor.pathMappings is contributed as an array defaulting to none',
   assert.deepEqual(prop.default, []);
 });
 
-// Invariant: the contributed key is the one remoteSystems.js reads, a user-level list defaulting to no mapping (the authority
-// names a remote from the local side, so it is never a workspace setting).
-test('codeConductor.remoteSystems is contributed as an application-scoped array defaulting to none', () => {
-  const { SETTING } = require('../extension/src/remoteSystems.js');
-  const prop = manifest.contributes.configuration.properties[`codeConductor.${SETTING}`];
+// Invariant B1: the contributed key is the one systems.js reads, a user-level list defaulting to no mapping (the authority
+// names a remote from the local side, so it is never a workspace setting); one entry per window, `null` for local windows.
+test('codeConductor.systems is contributed as an application-scoped array defaulting to none, remoteAuthority a string or null; no other systems key is contributed', () => {
+  const { SETTING } = require('../extension/src/systems.js');
+  const props = manifest.contributes.configuration.properties;
+  const prop = props[`codeConductor.${SETTING}`];
   assert.equal(prop.type, 'array');
   assert.equal(prop.scope, 'application');
   assert.deepEqual(prop.default, []);
+  assert.deepEqual(prop.items.properties.remoteAuthority.type, ['string', 'null']);
+  assert.ok(prop.items.required.includes('remoteAuthority'));
+  assert.deepEqual(Object.keys(props).filter((k) => /systems/i.test(k)), [`codeConductor.${SETTING}`]);
+});
+
+// Invariant B3: the command works in every window, so no palette entry hides it.
+test('cc: Map This Window to a cc System is not hidden from the palette in any window', () => {
+  assert.ok(manifest.contributes.commands.some((c) => c.command === 'codeConductor.mapWindowToSystem'));
+  const hidden = (manifest.contributes.menus.commandPalette ?? []).filter((m) => m.command === 'codeConductor.mapWindowToSystem');
+  assert.deepEqual(hidden, []);
+});
+
+// Invariant B9: the lockfile mirrors the extension's version.
+test('the lockfile mirrors the extension\'s version', () => {
+  const lock = JSON.parse(readFileSync(new URL('../extension/package-lock.json', import.meta.url), 'utf8'));
+  assert.equal(lock.version, manifest.version);
+  assert.equal(lock.packages[''].version, manifest.version);
 });

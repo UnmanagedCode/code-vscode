@@ -1,7 +1,7 @@
 // The relay's logic, free of DOM globals so the browser page and node tests share it.
 // The relay runs on cc's own origin and carries the VS Code extension's requests to cc's REST API.
 //
-// Request:  { reqId, op, ...args }   ops: listConductors | newConductor | health | setChip | clearChip
+// Request:  { reqId, op, ...args }   ops: listConductors | newConductor | health | setChip | clearChip | listSystems | listRemotes
 // The relay reads cc's UI mode once, in start(), before announcing ready.
 // Response: { type: 'result', reqId, ok: true, value? } | { type: 'result', reqId, ok: false, code, error }
 
@@ -96,7 +96,22 @@ export function createRelay({
     return r.ok ? { ok: true } : r;
   }
 
-  const ops = { listConductors, newConductor, health, setChip, clearChip };
+  // cc's registered Systems (Settings → Systems), each with the projects naming it. cc answers 501 SYSTEMS_UNAVAILABLE without the feature.
+  async function listSystems() {
+    const r = await api('GET', 'settings/systems');
+    if (!r.ok) return r;
+    if (!Array.isArray(r.value?.systems)) return fail('HOST_ERROR', 'cc answered without a systems list');
+    return { ok: true, value: r.value.systems };
+  }
+
+  // One System's enumeration of its targets, as cc answers it (always one call: cc asks the provider afresh each time).
+  async function listRemotes({ system }) {
+    if (typeof system !== 'string' || system === '') return fail('INVALID_ARGUMENT', 'listRemotes needs a system id');
+    const r = await api('GET', `systems/${encodeURIComponent(system)}/remotes`);
+    return r.ok ? { ok: true, value: r.value } : r;
+  }
+
+  const ops = { listConductors, newConductor, health, setChip, clearChip, listSystems, listRemotes };
 
   function trusted(ev) {
     if (ev.source !== parent) return false;

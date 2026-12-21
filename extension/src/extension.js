@@ -13,11 +13,14 @@ const { isCcTabButton } = require('./placement');
 const { currentTheme } = require('./theme');
 const { createLinkOpener } = require('./openLink');
 const { createPathMap } = require('./pathMap');
-const { createRemoteSystems } = require('./remoteSystems');
+const { createSystems } = require('./systems');
+const { createWindowScope } = require('./windowScope');
 
 function activate(context, vscode = require('vscode')) {
   const pathMap = createPathMap({ vscode });
-  const remoteSystems = createRemoteSystems({ vscode });
+  // The relay is the side bar's: the extension host makes no API calls itself. Built lazily, the sidebar is created below.
+  const systems = createSystems({ vscode, extensionKind: context.extension.extensionKind, relay: (msg) => sidebar.request(msg) });
+  const windowScope = createWindowScope({ vscode, systems, toCc: pathMap.toCc });
 
   const source = createChipSync({
     onDidChangeTextEditorSelection: vscode.window.onDidChangeTextEditorSelection,
@@ -43,7 +46,7 @@ function activate(context, vscode = require('vscode')) {
     extensionKind: context.extension.extensionKind,
     source,
     takeLegacySessionId: () => takeLegacySessionId(context.workspaceState),
-    opener: createLinkOpener({ vscode, extensionKind: context.extension.extensionKind, toWindow: pathMap.toWindow, remoteSystems }),
+    opener: createLinkOpener({ vscode, extensionKind: context.extension.extensionKind, toWindow: pathMap.toWindow, systems }),
   });
 
   const sidebar = createSidebar({
@@ -53,6 +56,7 @@ function activate(context, vscode = require('vscode')) {
     getTheme,
     endpoints: () => endpoints({ vscode, getServerUrl, getTheme, extensionKind: context.extension.extensionKind, proxies }),
     onOpenSession: (r) => tabs.openSession(r),
+    scope: windowScope,
   });
   tabs.onActiveSession((sid) => sidebar.setActive(sid));
 
@@ -60,7 +64,8 @@ function activate(context, vscode = require('vscode')) {
     vscode.window.registerWebviewViewProvider(sidebar.VIEW_ID, sidebar.provider, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, tabs.serializer),
     vscode.commands.registerCommand('codeConductor.open', (resource, context) => tabs.open({ fromCcTabButton: isCcTabButton(resource, context) })),
-    vscode.commands.registerCommand('codeConductor.mapWindowToSystem', (system) => remoteSystems.mapWindow(system)),
+    vscode.commands.registerCommand('codeConductor.mapWindowToSystem', (system) => systems.mapWindow(system)),
+    windowScope,
     { dispose: () => { source.dispose(); tabs.dispose(); sidebar.dispose(); } },
     { dispose: () => { void proxies.dispose(); } },
   );

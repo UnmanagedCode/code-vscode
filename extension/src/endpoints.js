@@ -26,8 +26,9 @@ async function endpoints({ vscode, getServerUrl, getTheme, extensionKind, proxie
   return {
     serverUrl: url,
     ccOrigin: origin,
-    // cc's side bar page (the plugin serves cc's document for any query), themed like the tabs.
-    sidebarUrl: `${new URL(PLUGIN_PATH, base).toString()}?${new URLSearchParams({ ...Object.fromEntries(sidebarParams()), theme: getTheme() })}`,
+    // cc's side bar page (the plugin serves cc's document for any query), themed like the tabs; `scope` is the window's Projects-lens
+    // scope (ccContract.js makeProjectsScope) or null for the Conductors lens only.
+    sidebarUrl: (scope) => `${new URL(PLUGIN_PATH, base).toString()}?${new URLSearchParams({ ...Object.fromEntries(sidebarParams(scope)), theme: getTheme() })}`,
     relayUrl: new URL(`${PLUGIN_PATH}relay`, base).toString(),
     // A tab's focus page; it declares the link kinds the host opens (focusParams), so cc asks the tab first.
     documentUrl: (sid) => `${new URL(PLUGIN_PATH, base).toString()}?focus=${encodeURIComponent(sid)}&${focusParams()}&theme=${getTheme()}`,

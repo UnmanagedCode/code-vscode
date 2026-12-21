@@ -50,7 +50,7 @@ test('sidebarUrl is the plugin URL with the contract\'s side bar parameters and 
   for (const [side, expectOrigin, calls] of [['UI', PROXY, 0], ['Workspace', 'https://tunnel.example:5555', 1]]) {
     const { fake, ready } = run(side, 'http://127.0.0.1:8787/base', 'https://tunnel.example:5555/ignored');
     const e = await ready;
-    const u = new URL(e.sidebarUrl);
+    const u = new URL(e.sidebarUrl(null));
     assert.equal(u.origin, expectOrigin);
     assert.equal(u.pathname, '/base/plugins/code-vscode/');
     assert.deepEqual(Object.fromEntries(u.searchParams), { view: 'sidebar', lenses: 'conductors', themeToggle: '0', theme: 'dark' });
@@ -58,13 +58,24 @@ test('sidebarUrl is the plugin URL with the contract\'s side bar parameters and 
   }
 });
 
+// B6
+test('sidebarUrl(scope) carries both lenses and the scope, with the theme, on the proxy\'s origin', async () => {
+  const { ready } = run('UI', 'http://127.0.0.1:8787/base');
+  const e = await ready;
+  const u = new URL(e.sidebarUrl({ system: 'docker', remoteId: 'cc-box', paths: ['/app'] }));
+  assert.equal(u.origin, PROXY);
+  assert.equal(u.searchParams.get('lenses'), 'conductors,projects');
+  assert.equal(u.searchParams.get('theme'), 'dark');
+  assert.deepEqual(JSON.parse(u.searchParams.get('projectsScope')), { system: 'docker', remoteId: 'cc-box', paths: ['/app'] });
+});
+
 test('sidebarUrl carries the theme current when endpoints is called', async () => {
   const fake = createFakeVscode();
   let theme = 'light';
   const call = () => endpoints({ vscode: fake.vscode, getServerUrl: () => 'http://127.0.0.1:8787', getTheme: () => theme, extensionKind: fake.vscode.ExtensionKind.UI, proxies: createFakeProxies({ url: PROXY }) });
-  assert.equal(new URL((await call()).sidebarUrl).searchParams.get('theme'), 'light');
+  assert.equal(new URL((await call()).sidebarUrl(null)).searchParams.get('theme'), 'light');
   theme = 'dark';
-  assert.equal(new URL((await call()).sidebarUrl).searchParams.get('theme'), 'dark');
+  assert.equal(new URL((await call()).sidebarUrl(null)).searchParams.get('theme'), 'dark');
 });
 
 // Invariant: only a tab's focus page declares hostOpens=file (cc asks the tab first for file links); the side bar page declares none.
@@ -72,5 +83,5 @@ test('documentUrl declares hostOpens=file; sidebarUrl does not', async () => {
   const { ready } = run('UI', 'http://127.0.0.1:8787');
   const e = await ready;
   assert.equal(new URL(e.documentUrl('s1')).searchParams.get('hostOpens'), 'file');
-  assert.equal(new URL(e.sidebarUrl).searchParams.has('hostOpens'), false);
+  assert.equal(new URL(e.sidebarUrl(null)).searchParams.has('hostOpens'), false);
 });
