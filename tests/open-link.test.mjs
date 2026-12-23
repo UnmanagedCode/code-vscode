@@ -11,6 +11,7 @@ afterEach(() => mock.timers.reset());
 
 const FILE = '/w/p/a.ts';
 const TEXT = 'one\ntwo two\nthree\nfour';
+const PNG = '\x89PNG\r\n\x1a\n\0\0\0\rIHDR';
 const target = (extra = {}) => ({ absPath: FILE, system: 'local', remoteId: null, line: null, endLine: null, col: null, endCol: null, ...extra });
 
 function setup({ folders, editors = [], remoteName, side = 'UI', systems = [] } = {}) {
@@ -118,16 +119,23 @@ test('the stat deadline is below cc\'s link host timeout', () => {
   assert.ok(LINK_STAT_DEADLINE_MS < 2000);
 });
 
-// Invariant: once handled, a failure to open is reported to the user naming the path; cc is not asked again.
+// Invariant: once handled, a failure to open (vscode.open after a rejected openTextDocument, or showTextDocument) is reported to
+// the user naming the path; cc is not asked again, and a showTextDocument failure never falls back to vscode.open.
 test('an open that fails after handled shows an error naming the path', async () => {
-  const t = setup();
-  t.fake.addFile(FILE, TEXT);
-  t.fake.fsScript.openFails = 'binary file';
-  assert.equal(await t.opener.open(target({ line: 1 }), 1), 'handled');
-  await settle();
-  assert.equal(t.fake.messages.length, 1);
-  assert.equal(t.fake.messages[0][0], 'error');
-  assert.ok(t.fake.messages[0][1].includes(FILE));
+  for (const [breakOpen, opened] of [
+    [(t) => { t.fake.fsScript.openFails = 'unreadable'; t.fake.commands.set('vscode.open', async () => { throw new Error('no viewer'); }); }, ['vscode.open']],
+    [(t) => { t.fake.vscode.window.showTextDocument = async () => { throw new Error('no editor'); }; }, []],
+  ]) {
+    const t = setup();
+    t.fake.addFile(FILE, TEXT);
+    breakOpen(t);
+    assert.equal(await t.opener.open(target({ line: 1 }), 1), 'handled');
+    await settle();
+    assert.deepEqual(t.fake.executed.map(([id]) => id), opened);
+    assert.equal(t.fake.messages.length, 1);
+    assert.equal(t.fake.messages[0][0], 'error');
+    assert.ok(t.fake.messages[0][1].includes(FILE));
+  }
 });
 
 // Invariant: a range past the end of the file or a line is clamped to the file, never an invalid position.
@@ -406,4 +414,68 @@ test('a local window\'s null entry for a System never opens that System\'s links
   const named = setup({ folders, remoteName: 'attached-container', systems: [boxEntry({ system: 'ssh', remoteId: null }), boxEntry({ remoteAuthority: null })] });
   named.fake.addFile(boxFolder().with({ path: BOX_PATH }), TEXT);
   assert.equal(await named.opener.open(boxTarget(), 1), 'declined');
+});
+
+/** The vscode.open calls, each as [uri, options]. */
+const viewed = (t) => t.fake.executed.map(([id, uri, options]) => { assert.equal(id, 'vscode.open'); return [String(uri), options]; });
+
+// Invariant: a file that is not text is handled and opened once in VS Code's own viewer, focused, beside the cc tab, with no
+// text editor and no message.
+test('a binary file is handled and opened with vscode.open beside the cc tab', async () => {
+  const t = setup();
+  t.fake.addFile(FILE, PNG);
+  assert.equal(await t.opener.open(target(), 1), 'handled');
+  await settle();
+  assert.deepEqual(viewed(t), [[`file://${FILE}`, { viewColumn: t.fake.vscode.ViewColumn.Beside, preserveFocus: false }]]);
+  assert.deepEqual(t.fake.shown, []);
+  assert.deepEqual(t.fake.messages, []);
+});
+
+// Invariant: the viewer takes the column a text file would: the first visible text group that is not the cc tab's.
+test('a binary file opens in the first visible text group that is not the cc tab\'s', async () => {
+  const t = setup({ editors: [{ viewColumn: 1 }, { viewColumn: 3 }] });
+  t.fake.addFile(FILE, PNG);
+  assert.equal(await t.opener.open(target(), 1), 'handled');
+  await settle();
+  assert.deepEqual(viewed(t).map(([, options]) => options.viewColumn), [3]);
+});
+
+// Invariant: the viewer gets the URI that was statted: a mapped remote-System file stays on the folder's vscode-remote authority.
+test('a binary file through a mapped remote folder is opened with its vscode-remote URI', async () => {
+  const t = setup({ folders: [{ uri: boxFolder() }], remoteName: 'attached-container', systems: [boxEntry()] });
+  t.fake.addFile(boxFolder().with({ path: BOX_PATH }), PNG);
+  assert.equal(await t.opener.open(boxTarget(), 1), 'handled');
+  await settle();
+  assert.deepEqual(viewed(t).map(([uri]) => uri), [`vscode-remote://${AUTH}${BOX_PATH}`]);
+});
+
+// Invariant: a link's line and columns are ignored for a file that is not text: it still opens, with no selection and no error.
+test('a binary file link with a line and columns opens without a selection', async () => {
+  const t = setup();
+  t.fake.addFile(FILE, PNG);
+  assert.equal(await t.opener.open(target({ line: 2, endLine: 3, col: 2, endCol: 3 }), 1), 'handled');
+  await settle();
+  assert.deepEqual(viewed(t).map(([, options]) => options), [{ viewColumn: t.fake.vscode.ViewColumn.Beside, preserveFocus: false }]);
+  assert.deepEqual(t.fake.messages, []);
+});
+
+// Invariant: any openTextDocument rejection falls back to the viewer, whatever its message (it is localized), with no toast.
+test('a rejected text open with an arbitrary message falls back to vscode.open', async () => {
+  const t = setup();
+  t.fake.addFile(FILE, TEXT);
+  t.fake.fsScript.openFails = 'Datei kann nicht geöffnet werden';
+  assert.equal(await t.opener.open(target(), 1), 'handled');
+  await settle();
+  assert.deepEqual(viewed(t).map(([uri]) => uri), [`file://${FILE}`]);
+  assert.deepEqual(t.fake.messages, []);
+});
+
+// Invariant: a text file never goes through vscode.open.
+test('a text file is opened without vscode.open', async () => {
+  const t = setup();
+  t.fake.addFile(FILE, TEXT);
+  assert.equal(await t.opener.open(target({ line: 1 }), 1), 'handled');
+  await settle();
+  assert.equal(t.fake.shown.length, 1);
+  assert.deepEqual(t.fake.executed, []);
 });
