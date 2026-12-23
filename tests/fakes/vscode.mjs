@@ -46,6 +46,7 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
   const config = { serverUrl };
   const state = { conductors, relay };
   // The file system: uri.toString() → {type, text}; `stat(uri)` (when set) replaces the lookup, e.g. to answer late or fail.
+  // openTextDocument rejects a text with a NUL in its first 512 characters, as VS Code rejects a binary file.
   const files = new Map();
   const fsScript = { stat: null, openFails: null };
   const shown = [];
@@ -200,6 +201,7 @@ export function createFakeVscode({ serverUrl = 'http://127.0.0.1:8787', conducto
         if (fsScript.openFails) throw new Error(fsScript.openFails);
         const f = files.get(uri.toString());
         if (!f || f.type !== FileType.File) throw new Error(`cannot open ${uri}`);
+        if (f.text.slice(0, 512).includes('\0')) throw new Error(`cannot open ${uri}. Detail: File seems to be binary and cannot be opened as text`);
         return textDocument(uri, f.text);
       },
     },

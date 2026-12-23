@@ -121,11 +121,11 @@ The tab's URL declares `hostOpens=file` (`HOST_OPENS`), so cc posts `linkOpen` t
 | no `vscode-remote` folder, `env.remoteName` set, extension on the UI side (`extensionKind` not `Workspace`) | `declined`, without a stat (the local disk is not checked for a remote's path) | nothing |
 | otherwise (local window; workspace side, whose folders are `file:` on the remote) | stat `Uri.file(absPath)` | |
 | stat fails, is not a regular file (`type & (File \| Directory)` is not `File`: a directory, device, FIFO, socket, `Unknown`), or exceeds `LINK_STAT_DEADLINE_MS` (kept below cc's timeout) | `declined` | nothing, ever (a late stat result is dropped) |
-| stat finds a file | `handled`, sent before opening | `openTextDocument` → `showTextDocument` (`preserveFocus: false`), then `revealRange(…, InCenterIfOutsideViewport)` |
+| stat finds a file | `handled`, sent before opening | `openTextDocument` → `showTextDocument` (`preserveFocus: false`), then `revealRange(…, InCenterIfOutsideViewport)`. If `openTextDocument` rejects, for any reason, the `vscode.open` command opens the same URI with the same column and `preserveFocus: false`, and the link's position is ignored |
 
 - Selection (zero-based, clamped to the file): lines `line`…`endLine ?? line`, whole lines unless `col` (start, 1-based) or `endCol` (inclusive) narrow it; no `line` → no selection. A line past the end clamps to the last line, a column past a line's end to that end.
 - Group: `fileColumn(tabColumn, visibleTextEditors)` (`placement.js`): the first visible text editor's group that is not the cc tab's, else `ViewColumn.Beside` (beside the cc tab, the active editor during the click).
-- An open that fails after `handled` shows `cc: could not open <resolved path>: <error>`; cc is not asked again.
+- After `handled`, a rejected `showTextDocument` or `vscode.open` shows `cc: could not open <resolved path>: <error>`; a file VS Code's viewer cannot open shows VS Code's own error page in that column. cc is not asked again in either case.
 
 ## Webview → cc frame
 

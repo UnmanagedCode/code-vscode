@@ -1,5 +1,5 @@
 'use strict';
-// Opens a file link a cc tab hands to the host (`linkOpen`) in a VS Code editor, or declines it so cc's own plugins take it.
+// Opens a file link a cc tab hands to the host (`linkOpen`) in VS Code (a text editor, or VS Code's own viewer for what is not text), or declines it so cc's own plugins take it.
 
 const { fileColumn } = require('./placement');
 const { isRemoteTarget } = require('./ccContract');
@@ -52,7 +52,7 @@ function selectionIn(vscode, doc, { line, endLine, col, endCol }) {
 }
 
 /**
- * deps: vscode (workspace.workspaceFolders / fs.stat / openTextDocument, window.showTextDocument / visibleTextEditors /
+ * deps: vscode (workspace.workspaceFolders / fs.stat / openTextDocument, commands.executeCommand, window.showTextDocument / visibleTextEditors /
  * showErrorMessage, env.remoteName, Uri.file, Range, FileType, ViewColumn, TextEditorRevealType, ExtensionKind), extensionKind —
  * the side the extension runs on (context.extension.extensionKind), toWindow — pathMap.toWindow, systems —
  * systems.js createSystems (isMapped, offer).
@@ -71,9 +71,18 @@ function createLinkOpener({ vscode, extensionKind, toWindow = (p) => p, systems 
   }
 
   async function show(uri, target, column) {
-    const doc = await vscode.workspace.openTextDocument(uri);
+    const options = { viewColumn: column ?? vscode.ViewColumn.Beside, preserveFocus: false };
+    let doc;
+    try {
+      doc = await vscode.workspace.openTextDocument(uri);
+    } catch {
+      // Not openable as text (binary, or too large). The reason is only a localized message, so every rejection goes to VS Code's
+      // own viewer, which shows its own error page when it cannot open the file either. The options keep vscode.open on the editor service.
+      await vscode.commands.executeCommand('vscode.open', uri, options);
+      return;
+    }
     const selection = target.line === null ? null : selectionIn(vscode, doc, target);
-    const editor = await vscode.window.showTextDocument(doc, { viewColumn: column ?? vscode.ViewColumn.Beside, preserveFocus: false, ...(selection ? { selection } : {}) });
+    const editor = await vscode.window.showTextDocument(doc, { ...options, ...(selection ? { selection } : {}) });
     if (selection) editor.revealRange(selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
   }
 
